@@ -75,31 +75,506 @@ function store(key, val) {
   } catch (e) { return null; }
 }
 
+
+// ============================================================
+//  Settings (language, controls, audio, accessibility, assist)
+// ============================================================
+const BIND_ACTIONS = ['left', 'right', 'up', 'down', 'jump', 'punch', 'charge', 'special', 'dash', 'shoot', 'start'];
+const PAD_ACTIONS = ['jump', 'punch', 'charge', 'special', 'dash', 'shoot', 'start'];
+const DEFAULT_BINDS = {
+  left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'],
+  jump: ['Space', null], punch: ['Mouse0', 'KeyJ'], charge: ['KeyK', null], special: ['KeyE', 'KeyL'],
+  dash: ['ShiftLeft', 'ShiftRight'], shoot: ['Mouse2', 'KeyI'], start: ['Escape', 'KeyP'],
+};
+const DEFAULT_PAD = { jump: [0], punch: [2], charge: [6], special: [3], dash: [5, 4], shoot: [7], start: [9, 8] };
+const DEFAULT_SET = {
+  lang: null, binds: null, pad: null,
+  vol: 8, mus: 6, sfx: 8,
+  shake: 2, flashes: 1, rumble: 1, textSpeed: 1, timer: 1, fps: 0,
+  speed: 0, infLives: 0, hints: 1, autoPause: 1, touchAlpha: 1,
+};
+const Settings = {
+  d: null,
+  load() {
+    const s = store('settings') || {};
+    this.d = Object.assign({}, DEFAULT_SET, s);
+    this.d.binds = Object.assign({}, JSON.parse(JSON.stringify(DEFAULT_BINDS)), s.binds || {});
+    this.d.pad = Object.assign({}, JSON.parse(JSON.stringify(DEFAULT_PAD)), s.pad || {});
+    if (!this.d.lang) this.firstRun = true;
+    if (!this.d.lang || !LANGS[this.d.lang]) { const nl = navigator.language || ''; this.d.lang = langIds().find(id => LANGS[id].match.test(nl)) || 'en'; }
+    // older saves: music volume picker
+    if (s.mus == null) { const i = store('musVolI'); if (i != null) this.d.mus = [10, 6, 3, 0][i] ?? 6; }
+  },
+  save() { store('settings', this.d); },
+  get(k) { return this.d[k]; },
+  set(k, v) { this.d[k] = v; this.save(); this.apply(); },
+  apply() {
+    Input.rebuild && Input.rebuild();
+    if (typeof Audio2 !== 'undefined') Audio2.applyVolumes && Audio2.applyVolumes();
+    document.documentElement.lang = (LANGS[this.d.lang] || LANGS.pt).html;
+    I18N.applyDom();
+    const tc = document.getElementById('touch'); if (tc) tc.style.opacity = [0.45, 0.75, 1][this.d.touchAlpha] ?? 0.75;
+  },
+  resetAll() { const lang = this.d.lang; this.d = Object.assign({}, DEFAULT_SET, { lang, binds: JSON.parse(JSON.stringify(DEFAULT_BINDS)), pad: JSON.parse(JSON.stringify(DEFAULT_PAD)) }); this.save(); this.apply(); },
+  shakeMul() { return [0, 0.5, 1][this.d.shake] ?? 1; },
+  flashMul() { return this.d.flashes ? 1 : 0.3; },
+  textMul() { return [1, 2.2, 99][this.d.textSpeed] ?? 1; },
+  speed() { return [1, 0.9, 0.75, 0.6][this.d.speed] ?? 1; },
+};
+
+// ---------- key / button names ----------
+const PAD_NAMES_X = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'VIEW', 'MENU', 'L3', 'R3', '↑', '↓', '←', '→', 'HOME'];
+const PAD_NAMES_PS = ['✕', '○', '□', '△', 'L1', 'R1', 'L2', 'R2', 'SHARE', 'OPTIONS', 'L3', 'R3', '↑', '↓', '←', '→', 'PS'];
+function keyName(code) {
+  if (!code) return '—';
+  const M = {
+    Space: 'ESPAÇO', Mouse0: 'CLIQUE ESQ.', Mouse1: 'CLIQUE MEIO', Mouse2: 'CLIQUE DIR.', Mouse3: 'MOUSE 4', Mouse4: 'MOUSE 5',
+    ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Escape: 'ESC', Enter: 'ENTER', NumpadEnter: 'ENTER',
+    ShiftLeft: 'SHIFT', ShiftRight: 'SHIFT DIR.', ControlLeft: 'CTRL', ControlRight: 'CTRL DIR.',
+    AltLeft: 'ALT', AltRight: 'ALT GR', Tab: 'TAB', Backspace: 'BACKSPACE', CapsLock: 'CAPS', Backquote: "'", Minus: '-', Equal: '=',
+    BracketLeft: '[', BracketRight: ']', Semicolon: 'Ç', Quote: '~', Backslash: '\\', Comma: ',', Period: '.', Slash: ';', IntlBackslash: '\\', IntlRo: '/',
+  };
+  if (M[code]) return L(M[code]);
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  if (/^Numpad/.test(code)) return 'NUM ' + code.slice(6).toUpperCase();
+  return code.toUpperCase();
+}
+function padIsPS() { const gps = navigator.getGamepads ? navigator.getGamepads() : []; for (const g of gps) if (g) return !/xbox|xinput|045e/i.test(g.id) && /playstation|dualsense|dualshock|054c|ps[345]/i.test(g.id); return false; }
+function padName(i) { if (i == null) return '—'; return (padIsPS() ? PAD_NAMES_PS : PAD_NAMES_X)[i] || ('B' + i); }
+// label for an action on the device the player is using right now
+function actLabel(a) {
+  if (Input.dev === 'touch' || (Input.touch && Input.dev !== 'kb' && Input.dev !== 'pad')) {
+    const T = { jump: 'PULO', punch: 'SOCO', special: 'KI', dash: 'DASH', shoot: 'TIRO', charge: 'CARGA', start: 'PAUSA', left: '◀', right: '▶', up: '▲', down: '▼' };
+    return L(T[a] || a);
+  }
+  if (Input.dev === 'pad') {
+    const DIR = { left: '←', right: '→', up: '↑', down: '↓' };
+    if (DIR[a]) return DIR[a];
+    return padName((Settings.d.pad[a] || [])[0]);
+  }
+  const b = Settings.d.binds[a] || [];
+  return keyName(b[0] || b[1]);
+}
+// replace [PULO] style placeholders with the player's real buttons
+function fixButtons(s) {
+  s = L(s);
+  if (s.indexOf('[') < 0) return s;
+  return s.replace(/\[(PULO|SOCO|ESPECIAL|DASH|TIRO|CARGA|PAUSA|CIMA|BAIXO|ESQ\/DIR|ESQ|DIR|CONFIRMA|VOLTAR)\]/g, (m, k) => {
+    switch (k) {
+      case 'PULO': return actLabel('jump'); case 'SOCO': return actLabel('punch'); case 'ESPECIAL': return actLabel('special');
+      case 'DASH': return actLabel('dash'); case 'TIRO': return actLabel('shoot'); case 'CARGA': return actLabel('charge');
+      case 'PAUSA': return actLabel('start'); case 'CIMA': return actLabel('up'); case 'BAIXO': return actLabel('down');
+      case 'ESQ': return actLabel('left'); case 'DIR': return actLabel('right');
+      case 'ESQ/DIR': return actLabel('left') + '/' + actLabel('right');
+      case 'CONFIRMA': return Input.dev === 'pad' ? padName(0) : Input.touch ? L('TOQUE') : 'ENTER';
+      case 'VOLTAR': return Input.dev === 'pad' ? padName(1) : 'ESC';
+    }
+    return m;
+  });
+}
+
+// ============================================================
+//  i18n — every on-screen text passes through L()
+//  (PT is the source language; EN comes from I18N_EN below)
+// ============================================================
+const I18N = {
+  map: null, keys: null, cache: new Map(), miss: new Set(), maps: {},
+  build(lang) {
+    const m = new Map(), add = src => { for (const k in src) m.set(k.toUpperCase().trim(), src[k]); };
+    add(I18N_PTFIX); if (lang !== 'pt' && LANGS[lang]) add(LANGS[lang].dict());
+    this.maps[lang] = { map: m, keys: [...m.keys()].filter(k => k.length >= 3).sort((a, b) => b.length - a.length) };
+  },
+  use(lang) { if (!this.maps[lang]) this.build(lang); this.map = this.maps[lang].map; this.keys = this.maps[lang].keys; this.lang = lang; },
+  tr(s) {
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s), lead = m[1], core = m[2], trail = m[3];
+    if (!core) return s;
+    const U = core.toUpperCase();
+    const hit = this.map.get(U);
+    if (hit != null) return lead + hit + trail;
+    if (!/[A-ZÀ-Ü]/.test(U)) return s; // numbers / symbols only
+    // leading bullets / numbers ("1. ZONA NEON", "▶ TENTAR DE NOVO", "·  QUEDAS")
+    const ld = /^[\s\d.\-–—·•▶◀×#+]+/.exec(core);
+    if (ld && ld[0].length < core.length) { const rest = core.slice(ld[0].length), tr2 = this.tr(rest); if (tr2 !== rest) return lead + ld[0] + tr2 + trail; }
+    // split on separators and translate the pieces
+    for (const sep of [' · ', ' — ', ' | ', '\n']) if (core.includes(sep)) return lead + core.split(sep).map(p => this.tr(p)).join(sep) + trail;
+    { const sp = /\s{3,}/.exec(core); if (sp) { const i = sp.index; return lead + this.tr(core.slice(0, i)) + sp[0] + this.tr(core.slice(i + sp[0].length)) + trail; } }
+    if (core.includes(': ')) { const i = core.indexOf(': '), a = core.slice(0, i), b = core.slice(i + 2), ta = this.tr(a), tb = this.tr(b); if (ta !== a || tb !== b) return lead + ta + ': ' + tb + trail; }
+    // trailing numbers / fractions ("FASE 3", "ONDA 2/5", "GHOST ×3")
+    const n = /^(.*?[^\d\s×x\/:+.-])(\s*[\d×\/:+.\s-]+)$/i.exec(core);
+    if (n && n[2].trim()) { const h = this.tr(n[1]); if (h !== n[1]) return lead + h + n[2] + trail; }
+    // known prefix ("RECORDE: ONDA 7", "DIFICULDADE: MÉDIO", "TESTA O ONDA FANTASMA: ...")
+    for (const k of this.keys) {
+      if (U.startsWith(k) && k.length < U.length && (/[:\s·]$/.test(k) || k.includes(' '))) {
+        const nx = U[k.length];
+        if (nx === ' ' || nx === ':' || /[\d(×]/.test(nx) || /[:\s]$/.test(k)) {
+          const rest = core.slice(k.length);
+          return lead + this.map.get(k) + this.tr(rest) + trail;
+        }
+      }
+    }
+    if (this.lang !== 'pt') { this.miss.add(core); if (this.miss.size > 3000) this.miss.clear(); }
+    return s;
+  },
+  applyDom() {
+    if (typeof Settings === 'undefined' || !Settings.d) return;
+    const T = { jump: 'PULO', punch: 'SOCO', special: 'KI', dash: 'DASH', shoot: 'TIRO', charge: 'CARGA', start: 'PAUSA' };
+    document.querySelectorAll('[data-btn]').forEach(el => { const k = el.dataset.btn; if (T[k]) el.textContent = L(T[k]); });
+    const r = document.getElementById('rotate');
+    if (r) r.innerHTML = '📱↻<br><br>' + L('Gire o celular para a horizontal') + '<br>' + L('pra jogar GHOST');
+    document.title = L('GHOST: Punho Fantasma');
+  },
+};
+function L(s) {
+  if (s == null) return s;
+  if (typeof s !== 'string') s = String(s);
+  if (!Settings.d || !s) return s;
+  const lang = LANGS[Settings.d.lang] ? Settings.d.lang : 'pt';
+  const key = lang + '|' + s;
+  let r = I18N.cache.get(key);
+  if (r === undefined) { I18N.use(lang); r = I18N.tr(s); I18N.cache.set(key, r); }
+  return r;
+}
+
+const I18N_EN = {
+// ---------------- menus / UI ----------------
+'NOVO JOGO': 'NEW GAME', 'CONTINUAR': 'CONTINUE', 'CONTINUAR: FASE': 'CONTINUE: STAGE', 'MAPA DAS FASES': 'STAGE MAP', 'MODO ARENA': 'ARENA MODE',
+'OPÇÕES': 'OPTIONS', 'SOM': 'SOUND', 'SOM:': 'SOUND:', 'MÚSICA': 'MUSIC', 'MÚSICA:': 'MUSIC:', 'LIGADO': 'ON', 'DESLIGADO': 'OFF', 'DESLIGADA': 'OFF',
+'ALTA': 'HIGH', 'MÉDIA': 'MEDIUM', 'BAIXA': 'LOW', 'PAUSA': 'PAUSE', 'REINICIAR FASE': 'RESTART STAGE', 'SAIR PRO TÍTULO': 'QUIT TO TITLE',
+'SAIR': 'EXIT', 'TELA INICIAL': 'TITLE SCREEN', 'TENTAR DE NOVO': 'TRY AGAIN', 'GAME OVER': 'GAME OVER', 'FIM': 'THE END', 'CONTINUA...': 'TO BE CONTINUED...',
+'OBRIGADO POR JOGAR': 'THANKS FOR PLAYING', 'OBRIGADO POR JOGAR!': 'THANKS FOR PLAYING!', 'ELENCO': 'CAST',
+'ESCOLHA A DIFICULDADE': 'CHOOSE YOUR DIFFICULTY', 'DIFICULDADE:': 'DIFFICULTY:', 'FÁCIL': 'EASY', 'MÉDIO': 'MEDIUM', 'DIFÍCIL': 'HARD',
+'PRA CURTIR A HISTÓRIA.': 'TO ENJOY THE STORY.', 'UM INIMIGO ATACA POR VEZ.': 'ONE ENEMY ATTACKS AT A TIME.',
+'INIMIGOS ATACAM EM GRUPO.': 'ENEMIES ATTACK IN GROUPS.', 'VOCÊ TEM UM CORAÇÃO A MAIS.': 'YOU GET ONE EXTRA HEART.',
+'PRA QUEM É BOM DE VERDADE.': 'FOR THE REALLY GOOD ONES.', 'MAIS VIDA, MAIS RÁPIDOS, EM BANDO.': 'TOUGHER, FASTER, IN PACKS.',
+'MAPA': 'MAP', 'FASE': 'STAGE', 'FASE CONCLUÍDA!': 'STAGE CLEAR!', 'NOTA': 'GRADE', 'NOTA:': 'GRADE:', 'TEMPO': 'TIME', 'PONTUAÇÃO': 'SCORE',
+'COMBO MÁXIMO': 'MAX COMBO', 'DANO SOFRIDO': 'DAMAGE TAKEN', 'INIMIGOS NOCAUTEADOS': 'ENEMIES KO\'D', 'MOEDA FANTASMA': 'PHANTOM COIN', 'MOEDAS FANTASMA': 'PHANTOM COINS',
+'MOEDAS GUARDADAS:': 'COINS SAVED:', 'RECORDE:': 'BEST:', 'RECORDE: ONDA': 'BEST: WAVE', 'NOVO RECORDE!': 'NEW RECORD!', 'ONDA': 'WAVE', 'ONDAS': 'WAVES',
+'MODO ARENA · ONDA': 'ARENA MODE · WAVE', 'ARENA · ONDA': 'ARENA · WAVE', '· MELHOR': '· BEST', '· RECORDE': '· RECORD', 'QUEDAS': 'FALLS', 'VOCÊ AGUENTOU': 'YOU SURVIVED',
+'SOBREVIVA O QUANTO PUDER': 'SURVIVE AS LONG AS YOU CAN', 'VENÇA TODAS AS ONDAS': 'BEAT EVERY WAVE', 'VENÇA TODAS AS ONDAS E GANHE UM PODER': 'BEAT EVERY WAVE AND EARN A POWER',
+'UMA VIDA SÓ': 'ONE LIFE ONLY', 'TUTORIAL': 'TUTORIAL', 'BOA!': 'NICE!', 'NOVO PODER': 'NEW POWER', 'NOVO PODER!': 'NEW POWER!', 'NOVO': 'NEW', 'HOJE': 'TODAY',
+'COMO USAR:': 'HOW TO USE:', 'TESTA O': 'TRY OUT', 'ECO ANTIGO ·': 'ANCIENT ECHO ·', 'ELITE DO BUCKY ·': "BUCKY'S ELITE ·", 'PODER': 'POWER',
+'TOQUE PRA CONTINUAR': 'TAP TO CONTINUE', 'TOQUE PRA ESCOLHER': 'TAP TO CHOOSE', 'TOQUE OU APERTE PULO': 'TAP OR PRESS JUMP', 'TOQUE DE NOVO PRA JOGAR': 'TAP AGAIN TO PLAY', 'TOQUE': 'TAP',
+'ESPAÇO / ENTER PRA CONTINUAR': '[PULO] / ENTER TO CONTINUE', 'ESPAÇO: JOGAR': '[PULO]: PLAY', 'ESC: VOLTAR': '[VOLTAR]: BACK', '◀ VOLTAR': '◀ BACK',
+'ESPAÇO: COMPRAR': '[PULO]: BUY', 'ESC: SAIR': '[VOLTAR]: LEAVE', 'PULO: COMPRAR': 'JUMP: BUY', 'PAUSA: SAIR': 'PAUSE: LEAVE', 'W: COMPRAR': '[CIMA]: BUY', '▲ COMPRAR': '▲ BUY',
+'SEGURE ENTER P/ PULAR': 'HOLD ENTER TO SKIP', 'SEGURE PAUSA P/ PULAR': 'HOLD PAUSE TO SKIP', 'SEGURE [PAUSA] P/ PULAR': 'HOLD [PAUSA] TO SKIP',
+'[PULO] / ENTER CONFIRMA': '[PULO] / ENTER CONFIRM', '[CIMA]/[BAIXO] ESCOLHE': '[CIMA]/[BAIXO] SELECT', '[PULO] CONFIRMA': '[PULO] CONFIRM', '[VOLTAR] VOLTA': '[VOLTAR] BACK',
+'[ESQ]/[DIR] MUDA': '[ESQ]/[DIR] CHANGE', '[ESQ]/[DIR] COLUNA': '[ESQ]/[DIR] COLUMN', '[PULO] TROCAR TECLA': '[PULO] REBIND KEY', '[PULO] TROCAR BOTÃO': '[PULO] REBIND BUTTON',
+'DIFICULDADE: ': 'DIFFICULTY: ', 'DIFICULDADE': 'DIFFICULTY', 'RECORDE': 'BEST', 'COMO USAR': 'HOW TO USE', 'MOEDAS GUARDADAS': 'COINS SAVED', 'MOEDAS FANTASMA:': 'PHANTOM COINS:',
+// ---------------- options ----------------
+'GERAL': 'GENERAL', 'IDIOMA / LANGUAGE': 'LANGUAGE / IDIOMA', 'TECLADO E MOUSE': 'KEYBOARD & MOUSE', 'CONTROLE (GAMEPAD)': 'CONTROLLER (GAMEPAD)', 'ÁUDIO': 'AUDIO',
+'VOLUME GERAL': 'MASTER VOLUME', 'EFEITOS SONOROS': 'SOUND EFFECTS', 'TELA E ACESSIBILIDADE': 'SCREEN & ACCESSIBILITY', 'TREMOR DE TELA': 'SCREEN SHAKE',
+'METADE': 'HALF', 'NORMAL': 'NORMAL', 'CLARÕES NA TELA': 'SCREEN FLASHES', 'REDUZIDOS': 'REDUCED', 'NORMAIS': 'NORMAL', 'VELOCIDADE DO TEXTO': 'TEXT SPEED',
+'RÁPIDA': 'FAST', 'INSTANTÂNEA': 'INSTANT', 'DICAS DE COMANDOS': 'CONTROL HINTS', 'SIM': 'YES', 'NÃO': 'NO', 'CRONÔMETRO': 'TIMER', 'MOSTRAR FPS': 'SHOW FPS',
+'VIBRAÇÃO DO CONTROLE': 'CONTROLLER RUMBLE', 'PAUSAR AO SAIR DA JANELA': 'PAUSE WHEN WINDOW LOSES FOCUS', 'BOTÕES DE TOQUE': 'TOUCH BUTTONS',
+'TRANSPARENTES': 'SEE-THROUGH', 'MÉDIOS': 'MEDIUM', 'SÓLIDOS': 'SOLID', 'TELA CHEIA': 'FULLSCREEN', 'ASSISTÊNCIA': 'ASSIST', 'VELOCIDADE DO JOGO': 'GAME SPEED',
+'VIDAS INFINITAS': 'INFINITE LIVES', 'RESTAURAR TUDO AO PADRÃO': 'RESET EVERYTHING TO DEFAULT', 'VOLTAR': 'BACK', 'PADRÕES RESTAURADOS': 'DEFAULTS RESTORED',
+'RESTAURAR TECLAS PADRÃO': 'RESET DEFAULT KEYS', 'TECLAS RESTAURADAS': 'KEYS RESET', 'RESTAURAR BOTÕES PADRÃO': 'RESET DEFAULT BUTTONS', 'BOTÕES RESTAURADOS': 'BUTTONS RESET',
+'PRINCIPAL': 'PRIMARY', 'ALTERNATIVA': 'ALTERNATE', 'MOVIMENTO: ANALÓGICO ESQUERDO OU SETAS': 'MOVEMENT: LEFT STICK OR D-PAD',
+'NENHUM CONTROLE CONECTADO · CONECTE E APERTE UM BOTÃO': 'NO CONTROLLER CONNECTED · PLUG IT IN AND PRESS A BUTTON',
+'NENHUM CONTROLE CONECTADO': 'NO CONTROLLER CONNECTED', 'CONECTE E APERTE UM BOTÃO': 'PLUG IT IN AND PRESS A BUTTON',
+'APERTE A NOVA TECLA OU BOTÃO DO MOUSE': 'PRESS THE NEW KEY OR MOUSE BUTTON', 'APERTE O BOTÃO NO CONTROLE': 'PRESS THE BUTTON ON YOUR CONTROLLER',
+'CANCELA': 'CANCELS', 'LIMPA': 'CLEARS', 'CANCELADO': 'CANCELLED', 'TECLA REMOVIDA': 'KEY REMOVED', 'A TECLA PRINCIPAL NÃO PODE FICAR VAZIA': "THE PRIMARY KEY CAN'T BE EMPTY",
+'TROCADA COM: ': 'SWAPPED WITH: ', 'TROCADO COM: ': 'SWAPPED WITH: ', 'USE F11 PRA TELA CHEIA': 'PRESS F11 FOR FULLSCREEN',
+'ANDAR PRA ESQUERDA': 'MOVE LEFT', 'ANDAR PRA DIREITA': 'MOVE RIGHT', 'CIMA (GANCHO / MIRAR)': 'UP (UPPERCUT / AIM)', 'BAIXO (DEFESA / RASTEIRA)': 'DOWN (BLOCK / SWEEP)',
+'PULAR': 'JUMP', 'SOCO CARREGADO': 'CHARGED PUNCH', 'KI / PODER ESPECIAL': 'KI / SPECIAL POWER', 'ATIRAR': 'SHOOT',
+'[CIMA]/[BAIXO] ESCOLHE · [ESQ]/[DIR] MUDA · [PULO] CONFIRMA · [VOLTAR] VOLTA': '[CIMA]/[BAIXO] SELECT · [ESQ]/[DIR] CHANGE · [PULO] CONFIRM · [VOLTAR] BACK',
+'[ESQ]/[DIR] COLUNA · [PULO] TROCAR TECLA · [VOLTAR] VOLTA': '[ESQ]/[DIR] COLUMN · [PULO] REBIND KEY · [VOLTAR] BACK', '[PULO] TROCAR BOTÃO · [VOLTAR] VOLTA': '[PULO] REBIND BUTTON · [VOLTAR] BACK',
+'IDIOMA · LANGUAGE': 'LANGUAGE · IDIOMA', '(MUDE QUANDO QUISER EM OPÇÕES · CHANGE IT ANYTIME IN OPTIONS)': '(CHANGE IT ANYTIME IN OPTIONS · MUDE QUANDO QUISER EM OPÇÕES)',
+// ---------------- controls lines (pause) ----------------
+'[ESQ/DIR] ANDA · [PULO] PULA · [SOCO] SOCA (4 HITS)': '[ESQ/DIR] MOVE · [PULO] JUMP · [SOCO] PUNCH (4 HITS)',
+'[CIMA]+[SOCO] GANCHO · [BAIXO] DEFENDE/PARRY · [BAIXO]+[SOCO] RASTEIRA': '[CIMA]+[SOCO] UPPERCUT · [BAIXO] BLOCK/PARRY · [BAIXO]+[SOCO] SWEEP',
+'SEGURE [SOCO] OU [CARGA]: SOCO CARREGADO · PARRY+[SOCO]: CONTRA-ATAQUE': 'HOLD [SOCO] OR [CARGA]: CHARGED PUNCH · PARRY+[SOCO]: COUNTER',
+'[DASH]: DASH · [TIRO]: ATIRA ([CIMA]+[TIRO]: PRA CIMA)': '[DASH]: DASH · [TIRO]: SHOOT ([CIMA]+[TIRO]: UPWARD)',
+'CORRENDO+[SOCO]: SOCO VOADOR · NO AR [BAIXO]+[SOCO]: PISÃO': 'RUNNING+[SOCO]: FLYING PUNCH · IN THE AIR [BAIXO]+[SOCO]: STOMP',
+'[ESPECIAL]: ONDA': '[ESPECIAL]: WAVE', '[CIMA]+[ESPECIAL]: GANCHO DE FOGO': '[CIMA]+[ESPECIAL]: FIRE UPPERCUT', '[BAIXO]+[ESPECIAL]: TORNADO': '[BAIXO]+[ESPECIAL]: TORNADO',
+'NO AR: PULO DUPLO': 'IN THE AIR: DOUBLE JUMP', 'NA PAREDE: SALTO': 'ON A WALL: WALL JUMP', 'SEGURE [ESPECIAL] CHEIO: RAJADA': 'HOLD [ESPECIAL] WHEN FULL: BLAST',
+'SOCO: COMBO 4 HITS · ▲+SOCO: GANCHO': 'PUNCH: 4-HIT COMBO · ▲+PUNCH: UPPERCUT', '▼: DEFENDE/PARRY · ▼+SOCO: RASTEIRA': '▼: BLOCK/PARRY · ▼+PUNCH: SWEEP',
+'KI: ONDA': 'KI: WAVE', '▲+KI: GANCHO DE FOGO': '▲+KI: FIRE UPPERCUT', '▼+KI: TORNADO': '▼+KI: TORNADO', 'SEGURAR KI (BARRA CHEIA): RAJADA': 'HOLD KI (FULL BAR): BLAST',
+// ---------------- touch / key words ----------------
+'PULO': 'JUMP', 'SOCO': 'PUNCH', 'KI': 'KI', 'DASH': 'DASH', 'TIRO': 'SHOOT', 'CARGA': 'CHARGE', 'ESPAÇO': 'SPACE', 'SHIFT': 'SHIFT', 'CLIQUE ESQUERDO': 'LEFT CLICK',
+// ---------------- HUD / combat pop-ups ----------------
+'CHECKPOINT!': 'CHECKPOINT!', 'SEM KI!': 'NO KI!', 'SEM BALA!': 'OUT OF AMMO!', 'PISTOLA!': 'PISTOL!', 'METRALHADORA!': 'SMG!', 'ARMA': 'GUN', 'MUNIÇÃO': 'AMMO', '+MUNIÇÃO': '+AMMO',
+'SOCO FANTASMA!': 'PHANTOM PUNCH!', 'CHUTE FANTASMA!': 'PHANTOM KICK!', 'GANCHO FANTASMA!': 'PHANTOM HOOK!', 'UPPER FANTASMA!': 'PHANTOM UPPERCUT!', 'RASTEIRA FANTASMA!': 'PHANTOM SWEEP!',
+'PISÃO FANTASMA!': 'PHANTOM STOMP!', 'ONDA FANTASMA!': 'GHOST WAVE!', 'TORNADO FANTASMA!': 'PHANTOM TORNADO!', 'RAJADA FANTASMA!': 'PHANTOM BLAST!', 'SOCO FANTASMA MÁXIMO!': 'MAX PHANTOM PUNCH!',
+'SOCO CARREGADO!': 'CHARGED PUNCH!', 'SOCO VOADOR!': 'FLYING PUNCH!', 'GANCHO DE FOGO!': 'FIRE UPPERCUT!', 'TORNADO!': 'TORNADO!', 'CONTRA-ATAQUE!': 'COUNTER!', 'PARRY!': 'PARRY!',
+'DEVOLVEU!': 'RETURNED!', 'ARREMESSO!': 'THROW!', 'PEGUEI!': 'GOTCHA!', 'GOLPE NO CHÃO!': 'GROUND POUND!', 'ATORDOADO!': 'STUNNED!', 'BLINDADO!': 'ARMORED!', 'INVENCÍVEL!': 'INVINCIBLE!',
+'BOMBADO!': 'PUMPED UP!', 'BOMBADO': 'PUMPED', 'ESCUDO DE OSSO!': 'BONE SHIELD!', 'LUVA KI!': 'KI GLOVE!', 'ABAIXE!': 'DUCK!', 'UFA!': 'PHEW!', 'PASSAGEM SECRETA!': 'SECRET PASSAGE!',
+'SEGURE E!': 'HOLD [ESPECIAL]!', 'SEGURE KI!': 'HOLD KI!', 'SEGURE O SOCO!': 'HOLD THE PUNCH!', 'TOPO DA TORRE!': 'TOP OF THE TOWER!', 'ARENA LIMPA! SIGA →': 'ARENA CLEAR! GO →',
+'BOM!': 'GOOD!', 'ÓTIMO!': 'GREAT!', 'BRUTAL!': 'BRUTAL!', 'LENDÁRIO!': 'LEGENDARY!', 'FANTASMAGÓRICO!': 'PHANTASMAGORIC!',
+'BAM!': 'BAM!', 'POW!': 'POW!', 'PAH!': 'PAH!', 'TUM!': 'THUD!', 'CRACK!': 'CRACK!', 'CRASH!': 'CRASH!', 'SPLAT!': 'SPLAT!', 'STRIKE!': 'STRIKE!', 'HOP!': 'HOP!', 'BOING!': 'BOING!', 'KAPOW!': 'KAPOW!', 'KO!': 'KO!',
+'TIROLESA →': 'ZIPLINE →', 'HITS': 'HITS',
+'BUCKY TÁ FURIOSO!': 'BUCKY IS FURIOUS!', 'BUCKY PERDEU A CABEÇA!': 'BUCKY LOST HIS MIND!', 'FASE FINAL · SOCO-METEORO E TELETRANSPORTE': 'FINAL PHASE · METEOR FIST AND TELEPORT',
+'HELICÓPTERO DO BUCKY!': "BUCKY'S HELICOPTER!", 'FIQUE FORA DA LUZ · DEFENDA OU DÊ DASH NOS TIROS': 'STAY OUT OF THE LIGHT · BLOCK OR DASH THROUGH THE SHOTS',
+'O VULCÃO ACORDOU!': 'THE VOLCANO WOKE UP!', 'FUJA DOS CÍRCULOS VERMELHOS NO CHÃO': 'AVOID THE RED CIRCLES ON THE GROUND',
+'O PRÉDIO ESTÁ DESABANDO!': 'THE BUILDING IS COLLAPSING!', 'SUBA RÁPIDO!': 'CLIMB FAST!', 'ROUND FINAL': 'FINAL ROUND', 'TERCEIRO ROUND.': 'THIRD ROUND.',
+'GHOST VAI VOLTAR': 'GHOST WILL RETURN', 'O CAMPEÃO VOLTOU': 'THE CHAMPION IS BACK', 'ARENA FANTASMA': 'PHANTOM ARENA', 'ARENA': 'ARENA',
+// ---------------- stages ----------------
+'ZONA NEON': 'NEON ZONE', 'PORTO NEON — CENTRO': 'NEON HARBOR — DOWNTOWN', 'DOCAS DA MEIA-NOITE': 'MIDNIGHT DOCKS', 'PORTO NEON — CAIS 9': 'NEON HARBOR — PIER 9',
+'LINHA 7: METRÔ FANTASMA': 'LINE 7: GHOST SUBWAY', 'LINHA 7 · ESTAÇÃO FANTASMA': 'LINE 7 · GHOST STATION', 'MERCADO SUBTERRÂNEO': 'UNDERGROUND MARKET', 'DEBAIXO DA TORRE BUCKY': 'BENEATH BUCKY TOWER',
+'TORRE BUCKY': 'BUCKY TOWER', 'O PRÉDIO EXPLODIDO': 'THE BLOWN-UP BUILDING', 'MAR REVOLTO': 'STORMY SEA', 'A TRAVESSIA ATÉ A ILHA': 'CROSSING TO THE ISLAND',
+'SELVA DA ILHA': 'ISLAND JUNGLE', 'O CAMINHO ATÉ A FORTALEZA': 'THE ROAD TO THE FORTRESS', 'FORTALEZA DO BUCKY': "BUCKY'S FORTRESS", 'ILHA DO BUCKY': "BUCKY'S ISLAND",
+'NEON': 'NEON', 'DOCAS': 'DOCKS', 'METRÔ': 'SUBWAY', 'METRO': 'SUBWAY', 'MERCADO': 'MARKET', 'TORRE': 'TOWER', 'MAR': 'SEA', 'SELVA': 'JUNGLE', 'FORTALEZA': 'FORTRESS',
+'FASE 2': 'STAGE 2', 'FASE 3': 'STAGE 3', 'FASE 4': 'STAGE 4', 'FASE 5': 'STAGE 5', 'FASE 6': 'STAGE 6', 'FASE 7': 'STAGE 7', 'FASE 8': 'STAGE 8',
+'GHOST: PUNHO FANTASMA': 'GHOST: PHANTOM FIST', 'PUNHO FANTASMA': 'PHANTOM FIST', 'RINGUE DO MERCADO': 'MARKET RING', 'O SALÃO DO TRONO.': 'THE THRONE ROOM.',
+'PORTO NEON': 'NEON HARBOR', 'PORTO NEON. 23:47.': 'NEON HARBOR. 11:47 PM.', 'CAIS 9. 23:58.': 'PIER 9. 11:58 PM.', 'LINHA 7. 00:05.': 'LINE 7. 12:05 AM.',
+'MERCADO SUBTERRÂNEO. 00:12.': 'UNDERGROUND MARKET. 12:12 AM.', 'TORRE BUCKY. 00:20.': 'BUCKY TOWER. 12:20 AM.', 'PORTO SUL. 00:27.': 'SOUTH PORT. 12:27 AM.',
+'ILHA DO BUCKY. 00:36.': "BUCKY'S ISLAND. 12:36 AM.", 'ILHA DO BUCKY. 00:41.': "BUCKY'S ISLAND. 12:41 AM.", 'CAIS': 'PIER', 'CAIS ': 'PIER ',
+'ARMAZÉM 9': 'WAREHOUSE 9', 'ACADEMIA': 'GYM', 'BOXE': 'BOXING', 'BAR': 'BAR', 'HOTEL': 'HOTEL', 'FARMÁCIA': 'PHARMACY', 'LANCHE': 'SNACKS', 'KARAOKÊ': 'KARAOKE', 'PIZZA': 'PIZZA', 'LUTA': 'FIGHT', 'LOJA': 'SHOP', '24H': '24H', 'PNC': 'PNC',
+// ---------------- characters ----------------
+'GHOST': 'GHOST', 'GRACE': 'GRACE', 'BUCKY': 'BUCKY', 'CAPANGA': 'THUG', 'RÁDIO': 'RADIO', 'SEU OSSO': 'MR. BONES', 'MESTRE TADEU': 'MASTER TADEU', 'FAÍSCA': 'SPARK',
+'DONA MARRETA': 'MADAM SLEDGE', 'CAPITÃ ÂNCORA': 'CAPTAIN ANCHOR', 'SOMBRA': 'SHADOW', 'RAINHA VÍBORA': 'VIPER QUEEN', 'VÍBORA': 'VIPER',
+'RATO FERREIRA': 'RAT FERREIRA', 'O AGENCIADOR DAS LUTAS': 'THE FIGHT PROMOTER', 'MARUJO KRAKEN': 'SAILOR KRAKEN', 'O CONTRABANDISTA DO CAIS': 'THE PIER SMUGGLER',
+'GATO PRETO': 'BLACK CAT', 'SALTA NAS PAREDES': 'BOUNCES OFF WALLS', 'FORNALHA': 'FURNACE', 'TREINADOR CRÂNIO': 'COACH SKULL', 'PULO DUPLO E PISÃO': 'DOUBLE JUMP AND STOMP',
+'A MAQUINISTA ELÉTRICA': 'THE ELECTRIC CONDUCTOR', 'A DONA DO MERCADO': 'THE MARKET BOSS', 'A PIRATA DO PORTO': 'THE HARBOR PIRATE', 'O OUTRO LADO DO GHOST': "GHOST'S OTHER SIDE",
+'OS CAPANGAS DO BUCKY': "BUCKY'S THUGS", 'O TREM DE CARGA DO BUCKY': "BUCKY'S FREIGHT TRAIN", 'ARMADURA FANTASMA': 'PHANTOM ARMOR',
+// ---------------- powers ----------------
+'PULO DUPLO': 'DOUBLE JUMP', 'ONDA FANTASMA': 'GHOST WAVE', 'SALTO NA PAREDE': 'WALL JUMP', 'PULO NA PAREDE': 'WALL JUMP', 'GANCHO DE FOGO': 'FIRE UPPERCUT', 'TORNADO': 'TORNADO', 'RAJADA FANTASMA': 'PHANTOM BLAST',
+'ESPAÇO DE NOVO NO AR': '[PULO] AGAIN IN MIDAIR', 'PULO DE NOVO NO AR': 'JUMP AGAIN IN MIDAIR',
+'APERTE E (GASTA 1/4 DA BARRA DE KI)': 'PRESS [ESPECIAL] (COSTS 1/4 OF THE KI BAR)', 'APERTE KI (GASTA 1/4 DO KI)': 'PRESS KI (COSTS 1/4 KI)',
+'NO AR, SEGURE A/D NA PAREDE + ESPAÇO': 'IN THE AIR, HOLD [ESQ/DIR] AGAINST A WALL + [PULO]', 'NO AR, SEGURE ◀/▶ NA PAREDE + PULO': 'IN THE AIR, HOLD ◀/▶ AGAINST A WALL + JUMP',
+'W + E (GASTA 1/4 DA BARRA DE KI)': '[CIMA] + [ESPECIAL] (COSTS 1/4 OF THE KI BAR)', '▲ + KI (1/4 DO KI)': '▲ + KI (1/4 KI)',
+'S + E (GASTA 1/3 DA BARRA DE KI)': '[BAIXO] + [ESPECIAL] (COSTS 1/3 OF THE KI BAR)', '▼ + KI (1/3 DO KI)': '▼ + KI (1/3 KI)',
+'O VELHO MESTRE DO GHOST DIZIA: PULE UMA VEZ PRO INIMIGO VER... E OUTRA PRA ELE SENTIR.': "GHOST'S OLD MASTER USED TO SAY: JUMP ONCE SO THE ENEMY SEES IT... AND AGAIN SO HE FEELS IT.",
+'PULA UMA SEGUNDA VEZ NO MEIO DO AR, COM MORTAL.': 'JUMP A SECOND TIME IN MIDAIR, WITH A FLIP.',
+'UM SOCO TÃO RÁPIDO QUE O AR VIRA FOGO AZUL. O GHOST TREINOU ISSO A VIDA INTEIRA. NUNCA TINHA SAÍDO... ATÉ HOJE.': 'A PUNCH SO FAST THE AIR TURNS INTO BLUE FIRE. GHOST TRAINED IT HIS WHOLE LIFE. IT NEVER CAME OUT... UNTIL TODAY.',
+'SOLTA UMA BOLA DE ENERGIA QUE ATRAVESSA A TELA E APAGA TIROS INIMIGOS.': 'FIRES AN ENERGY BALL THAT CROSSES THE SCREEN AND CANCELS ENEMY SHOTS.',
+'NOS BECOS DE PORTO NEON, QUEM NÃO SOBE PELA PAREDE FICA PRA TRÁS.': "IN THE ALLEYS OF NEON HARBOR, IF YOU CAN'T CLIMB THE WALLS, YOU GET LEFT BEHIND.",
+'DESLIZA NA PAREDE E SALTA DELA PRA ALCANÇAR LUGARES ALTOS.': 'SLIDE DOWN WALLS AND JUMP OFF THEM TO REACH HIGH PLACES.',
+'A RAIVA PELO SEQUESTRO DA GRACE ESQUENTOU O PUNHO DO GHOST. LITERALMENTE.': "THE RAGE OVER GRACE'S KIDNAPPING SET GHOST'S FIST ON FIRE. LITERALLY.",
+'GANCHO PRA CIMA EM CHAMAS, INVENCÍVEL NA SUBIDA. DERRUBA QUEM PULA EM VOCÊ.': 'A FLAMING UPPERCUT, INVINCIBLE ON THE WAY UP. SWATS ANYONE WHO JUMPS AT YOU.',
+'A ÚLTIMA TÉCNICA DA ESCOLA FANTASMA. GIRA, CHUTA E NÃO SOBRA NINGUÉM EM PÉ.': 'THE FINAL TECHNIQUE OF THE PHANTOM SCHOOL. SPIN, KICK, AND NOBODY IS LEFT STANDING.',
+'CHUTE GIRATÓRIO QUE ACERTA VÁRIAS VEZES E ATRAVESSA OS INIMIGOS.': 'A SPINNING KICK THAT HITS SEVERAL TIMES AND GOES THROUGH ENEMIES.',
+'O PODER SAIU DA ALMA DELE...': 'THE POWER LEFT HIS SOUL...', '...E ENTROU NA SUA ALMA.': '...AND ENTERED YOURS.',
+'NOVO PODER? TESTA NA ARENA. COMBINE: SOCO, CHUTE, RASTEIRA E ONDA.': 'NEW POWER? TRY IT IN THE ARENA. MIX IT UP: PUNCH, KICK, SWEEP AND WAVE.',
+// ---------------- tutorial ----------------
+'ANDE PRO LADO': 'WALK SIDEWAYS', 'PULE (SEGURE PRA PULAR MAIS ALTO)': 'JUMP (HOLD TO JUMP HIGHER)', 'PULE E BATA A CABEÇA NAS CAIXAS DE PUNHO': 'JUMP AND HEADBUTT THE FIST BOXES',
+'SOCO! CLIQUE 4 VEZES PRO COMBO COMPLETO': 'PUNCH! PRESS [SOCO] 4 TIMES FOR THE FULL COMBO',
+'DEFENDA SEGURANDO S. NA HORA CERTA = PARRY!': 'BLOCK BY HOLDING [BAIXO]. PERFECT TIMING = PARRY!',
+'RASTEIRA: S + CLIQUE (PASSA POR BAIXO DE TIRO)': 'SWEEP: [BAIXO] + [SOCO] (SLIDES UNDER BULLETS)', 'GANCHO PRA CIMA: W + CLIQUE': 'UPPERCUT: [CIMA] + [SOCO]',
+'DASH: SHIFT (TE DEIXA INVENCÍVEL UM INSTANTE)': 'DASH: [DASH] (MAKES YOU INVINCIBLE FOR A MOMENT)', 'NO AR: S + CLIQUE = PISÃO EXPLOSIVO': 'IN THE AIR: [BAIXO] + [SOCO] = EXPLOSIVE STOMP',
+'CORRENDO + CLIQUE = SOCO VOADOR': 'RUNNING + [SOCO] = FLYING PUNCH', 'ARMA NA MÃO! ATIRE COM O BOTÃO DIREITO': 'GUN IN HAND! SHOOT WITH [TIRO]',
+'BARRA KI CHEIA! SEGURE E = RAJADA FANTASMA': 'KI BAR FULL! HOLD [ESPECIAL] = PHANTOM BLAST', 'LUVA KI: APERTE E PRA SOLTAR BOLA DE KI': 'KI GLOVE: PRESS [ESPECIAL] TO FIRE A KI BALL',
+'PAREDE RACHADA! SEGURE O SOCO ATÉ BRILHAR E SOLTE': 'CRACKED WALL! HOLD PUNCH UNTIL IT GLOWS, THEN RELEASE', 'PARRY! SOCO AGORA = CONTRA-ATAQUE': 'PARRY! PUNCH NOW = COUNTER',
+'INIMIGO TONTO! SOCO PERTO = AGARRAR, SOCO DE NOVO = ARREMESSAR': 'ENEMY DIZZY! PUNCH UP CLOSE = GRAB, PUNCH AGAIN = THROW', 'INIMIGO CAÍDO: BAIXO + SOCO = GOLPE NO CHÃO': 'ENEMY DOWN: [BAIXO] + [SOCO] = GROUND POUND',
+'SEGURE CLIQUE (OU K): SOCO CARREGADO · PARRY+CLIQUE: CONTRA-ATAQUE': 'HOLD [SOCO] (OR [CARGA]): CHARGED PUNCH · PARRY+[SOCO]: COUNTER',
+'SEGURE SOCO OU CARGA: SOCO CARREGADO · PARRY+SOCO: CONTRA': 'HOLD PUNCH OR CHARGE: CHARGED PUNCH · PARRY+PUNCH: COUNTER',
+// ---------------- signs ----------------
+'DICA: SOQUE FACAS E BALAS DE VOLTA PRO INIMIGO.': 'TIP: PUNCH KNIVES AND BULLETS BACK AT THE ENEMY.',
+'ARMA: [TIRO] ATIRA. CAPANGA ARMADO DERRUBA A ARMA DELE QUANDO CAI.': 'GUNS: [TIRO] SHOOTS. ARMED THUGS DROP THEIR GUN WHEN THEY GO DOWN.',
+'LUVA KI: [ESPECIAL] SOLTA BOLAS DE KI.': 'KI GLOVE: [ESPECIAL] FIRES KI BALLS.',
+'[DASH] DÁ UM AVANÇO RÁPIDO. COM A BARRA KI CHEIA, SEGURE [ESPECIAL] PRA SOLTAR A RAJADA FANTASMA!': '[DASH] GIVES YOU A QUICK BURST. WITH A FULL KI BAR, HOLD [ESPECIAL] TO UNLEASH THE PHANTOM BLAST!',
+'BILHETE MOLHADO: "O BARCO DO BUCKY SAI À MEIA-NOITE. NINGUÉM PASSA DO CAIS 9."': 'SOGGY NOTE: "BUCKY\'S BOAT LEAVES AT MIDNIGHT. NOBODY GETS PAST PIER 9."',
+'O BARCO DO BUCKY SAI À MEIA-NOITE. NINGUÉM PASSA DO CAIS 9.': "BUCKY'S BOAT LEAVES AT MIDNIGHT. NOBODY GETS PAST PIER 9.",
+'RÁDIO CHIANDO: "...GHOST... SE VOCÊ OUVIR... A ILHA... A TORRE..."': 'CRACKLING RADIO: "...GHOST... IF YOU CAN HEAR ME... THE ISLAND... THE TOWER..."',
+'...GHOST... SE VOCÊ OUVIR... A ILHA... A TORRE...': '...GHOST... IF YOU CAN HEAR ME... THE ISLAND... THE TOWER...',
+'PLACA ANTIGA: "AQUI TODO LUTADOR SE AJOELHA DIANTE DO BUCKY."': 'OLD PLAQUE: "HERE, EVERY FIGHTER KNEELS BEFORE BUCKY."', 'AQUI TODO LUTADOR SE AJOELHA DIANTE DO BUCKY.': 'HERE, EVERY FIGHTER KNEELS BEFORE BUCKY.',
+'ALÉM DESTE PORTÃO: O BUCKY. RESPIRE FUNDO, CAMPEÃO.': 'BEYOND THIS GATE: BUCKY. TAKE A DEEP BREATH, CHAMP.',
+'ATIRADOR: QUANDO O LASER FICAR VERMELHO FIXO, SAIA DA FRENTE OU DEFENDA COM [BAIXO]!': 'SNIPER: WHEN THE LASER TURNS SOLID RED, GET OUT OF THE WAY OR BLOCK WITH [BAIXO]!',
+'ATIRADOR: QUANDO O LASER FICAR VERMELHO FIXO, SAIA DA FRENTE OU DEFENDA COM S!': 'SNIPER: WHEN THE LASER TURNS SOLID RED, GET OUT OF THE WAY OR BLOCK WITH [BAIXO]!',
+'BRUTAMONTES: QUANDO ELE CORRER, DESVIE. SE BATER NA PAREDE FICA TONTO.': 'BRUTE: WHEN HE CHARGES, DODGE. IF HE HITS A WALL, HE GETS DIZZY.',
+'CAVALEIRO BLINDADO: DE FRENTE NÃO ADIANTA. ATAQUE PELAS COSTAS OU COM O SOCO CARREGADO!': "ARMORED KNIGHT: HITTING HIM HEAD-ON WON'T WORK. ATTACK FROM BEHIND OR WITH A CHARGED PUNCH!",
+'CIPÓ: PULE NELE PRA AGARRAR. SEGURE [ESQ/DIR] PRA BALANÇAR E [PULO] PRA SOLTAR.': 'VINE: JUMP ON IT TO GRAB IT. HOLD [ESQ/DIR] TO SWING AND [PULO] TO LET GO.',
+'ESCUDEIRO: O ESCUDO BLOQUEIA. VÁ POR TRÁS, PISE NELE OU QUEBRE COM GANCHOS.': 'SHIELD GUY: THE SHIELD BLOCKS. GET BEHIND HIM, STOMP HIM OR BREAK IT WITH UPPERCUTS.',
+'FOGO DO CHURRASCO CLANDESTINO: ESPERE BAIXAR E PASSE CORRENDO.': 'BACK-ALLEY BARBECUE FIRE: WAIT FOR IT TO DIE DOWN, THEN RUN THROUGH.',
+'GÊISER: QUANDO BORBULHAR, FIQUE EM CIMA PRA VOAR!': 'GEYSER: WHEN IT BUBBLES, STAND ON IT TO FLY!',
+'LINHA 7: O TREM DE CARGA DO BUCKY NÃO PARA. CUIDADO COM O VÃO ENTRE OS VAGÕES!': "LINE 7: BUCKY'S FREIGHT TRAIN DOESN'T STOP. MIND THE GAP BETWEEN THE CARS!",
+'LUZ VERMELHA PISCANDO = BARRA DE SINAL VINDO! SEGURE [BAIXO] PRA SE ABAIXAR.': 'FLASHING RED LIGHT = SIGNAL BAR INCOMING! HOLD [BAIXO] TO DUCK.',
+'MERCADO SUBTERRÂNEO: AQUI TUDO SE COMPRA. ATÉ A CHAVE DA TORRE BUCKY.': 'UNDERGROUND MARKET: EVERYTHING IS FOR SALE HERE. EVEN THE KEY TO BUCKY TOWER.',
+'MOLA: PULE EM CIMA DELA PRA IR BEM ALTO.': 'SPRING: JUMP ON IT TO GO REALLY HIGH.',
+'NINJA DAS SOMBRAS: QUANDO ELE SUMIR, PROCURE A SOMBRA COM "!" ATRÁS DE VOCÊ.': 'SHADOW NINJA: WHEN HE VANISHES, LOOK FOR THE SHADOW WITH "!" BEHIND YOU.',
+'PAREDE RACHADA: SEGURE O SOCO ATÉ BRILHAR E SOLTE. SÓ O SOCO CARREGADO QUEBRA!': 'CRACKED WALL: HOLD PUNCH UNTIL IT GLOWS, THEN RELEASE. ONLY A CHARGED PUNCH BREAKS IT!',
+'RINGUE DA DONA MARRETA. QUEM PERDE, PAGA. QUEM GANHA... PAGA TAMBÉM.': "MADAM SLEDGE'S RING. LOSERS PAY. WINNERS... PAY TOO.",
+'RUÍNAS INSTÁVEIS: POEIRA CAINDO = PEDRA VINDO!': 'UNSTABLE RUINS: FALLING DUST = INCOMING ROCK!', 'SERRA NO TRILHO: PULE POR CIMA NA HORA CERTA.': 'SAW ON A RAIL: JUMP OVER IT AT THE RIGHT MOMENT.',
+'SOBROU UM JET-SKI. SUBA NELE: ELE ANDA ENQUANTO VOCÊ ESTIVER EM CIMA.': "THERE'S A JET SKI LEFT. HOP ON: IT MOVES AS LONG AS YOU'RE ON IT.",
+'TETO PODRE: QUANDO CAIR POEIRA, SAIA DE BAIXO!': 'ROTTEN CEILING: WHEN DUST FALLS, GET OUT FROM UNDER IT!', 'TRONCO ROLANDO: PULE POR CIMA OU QUEBRE NO SOCO.': 'ROLLING LOG: JUMP OVER IT OR PUNCH IT APART.',
+'TUBARÃO-ROBÔ: AS ONDINHAS NA ÁGUA AVISAM O PULO. SOQUE ELE NO AR!': 'ROBO-SHARK: THE RIPPLES IN THE WATER WARN YOU BEFORE IT JUMPS. PUNCH IT IN THE AIR!',
+'TÁBUA RACHADA: ELA CAI LOGO DEPOIS QUE VOCÊ PISA. NÃO FIQUE PARADO!': "CRACKED PLANK: IT DROPS RIGHT AFTER YOU STEP ON IT. DON'T STAND STILL!",
+'VENTO DA TEMPESTADE: ELE EMPURRA PRA TRÁS. CORRA E PULE COM FORÇA.': 'STORM WIND: IT PUSHES YOU BACK. RUN AND JUMP HARD.',
+'O SHAKE DE PROTEÍNA TE DEIXA BOMBADO: AGUENTA UM GOLPE A MAIS E BATE MAIS FORTE.': 'THE PROTEIN SHAKE PUMPS YOU UP: TAKE ONE MORE HIT AND HIT HARDER.',
+'ESTAÇÃO FANTASMA. O TREM PAROU... E O COMITÊ DE BOAS-VINDAS CHEGOU.': 'GHOST STATION. THE TRAIN STOPPED... AND THE WELCOME COMMITTEE ARRIVED.',
+'ILHA DO BUCKY. A FORTALEZA FICA DEPOIS DA SELVA.': "BUCKY'S ISLAND. THE FORTRESS IS PAST THE JUNGLE.",
+// ---------------- shop ----------------
+'CORAÇÃO EXTRA': 'EXTRA HEART', '+1 CORAÇÃO MÁXIMO, PRA SEMPRE. (ATÉ 2)': '+1 MAX HEART, FOREVER. (UP TO 2)', 'LUVAS DE FERRO': 'IRON GLOVES', 'TODO SOCO E CHUTE CAUSA +1 DE DANO.': 'EVERY PUNCH AND KICK DEALS +1 DAMAGE.',
+'AMULETO DO KI': 'KI AMULET', 'A BARRA DE KI ENCHE 50% MAIS RÁPIDO.': 'THE KI BAR FILLS 50% FASTER.', 'BOTA FANTASMA': 'PHANTOM BOOTS', 'DASH MAIS LONGO E DOIS DASHES NO AR.': 'LONGER DASH AND TWO AIR DASHES.',
+'PISTOLA ESPECTRAL': 'SPECTRAL PISTOL', 'SEM ARMA? ATIRA BALAS FANTASMA INFINITAS (MAIS FRACAS).': 'NO GUN? SHOOTS INFINITE PHANTOM BULLETS (WEAKER).', 'ESCUDO DE OSSO': 'BONE SHIELD',
+'ANULA O PRIMEIRO GOLPE QUE VOCÊ LEVAR EM CADA FASE.': 'BLOCKS THE FIRST HIT YOU TAKE IN EACH STAGE.', 'ÍMÃ DE MOEDAS': 'COIN MAGNET', 'AS MOEDAS PERTO DE VOCÊ VOAM PRO SEU BOLSO.': 'NEARBY COINS FLY INTO YOUR POCKET.',
+'+15 BALAS NA ARMA. SEM ARMA, VEM UMA PISTOLA.': '+15 BULLETS. NO GUN? YOU GET A PISTOL.', 'VIDA EXTRA': 'EXTRA LIFE', '+1 VIDA. PRA QUANDO DER RUIM.': '+1 LIFE. FOR WHEN THINGS GO BAD.',
+'CACHECOL DOURADO': 'GOLDEN SCARF', 'VISUAL: CACHECOL E LUVAS DE OURO. PURO ESTILO.': 'COSMETIC: GOLDEN SCARF AND GLOVES. PURE STYLE.', 'CAVEIRA AZUL': 'BLUE SKULL',
+'VISUAL: MÁSCARA DE CAVEIRA AZUL GELO.': 'COSMETIC: AN ICE-BLUE SKULL MASK.', 'SAIR DA LOJA': 'LEAVE SHOP', 'VOLTAR PRA LUTA.': 'BACK TO THE FIGHT.', 'VOCÊ TEM': 'YOU HAVE', 'OK': 'OK',
+'OPA, FREGUÊS! BEM-VINDO À BARRACA DO SEU OSSO.': "HEY THERE, CUSTOMER! WELCOME TO MR. BONES' STALL.", 'AQUI TEM DE TUDO. QUASE TUDO LEGAL.': "I'VE GOT EVERYTHING. MOSTLY LEGAL.",
+'ESSE CACHECOL VERMELHO... EU JÁ VI ELE EM ALGUM LUGAR.': "THAT RED SCARF... I'VE SEEN IT SOMEWHERE BEFORE.", 'VOCÊ DE NOVO, GAROTO? CHEGOU LONGE.': 'YOU AGAIN, KID? YOU MADE IT FAR.',
+'ANTES DE VOCÊ SUBIR... CHEGA DE MÁSCARA.': 'BEFORE YOU GO UP THERE... NO MORE MASKS.', 'SOU EU, GAROTO. TADEU. SEU VELHO MESTRE.': "IT'S ME, KID. TADEU. YOUR OLD MASTER.",
+'OS AGIOTAS IAM ME MATAR. FINGI MINHA MORTE E SUMI. NUNCA CONTEI PRA NENHUM DE VOCÊS DOIS.': 'THE LOAN SHARKS WERE GOING TO KILL ME. I FAKED MY DEATH AND VANISHED. I NEVER TOLD EITHER OF YOU.',
+'O BUCKY VISITAVA MEU TÚMULO TODA SEMANA. A CULPA DISSO TUDO TAMBÉM É MINHA.': 'BUCKY VISITED MY GRAVE EVERY WEEK. ALL OF THIS IS MY FAULT TOO.',
+'TRAGA A GRACE DE VOLTA. E TRAGA SEU IRMÃO TAMBÉM.': 'BRING GRACE BACK. AND BRING YOUR BROTHER BACK TOO.', 'AGORA COMPRA ALGUMA COISA, QUE MESTRE TAMBÉM PAGA ALUGUEL.': 'NOW BUY SOMETHING. MASTERS PAY RENT TOO.',
+'DE NOVO AQUI, GAROTO? O BUCKY NÃO VAI ESPERAR PRA SEMPRE.': "BACK AGAIN, KID? BUCKY WON'T WAIT FOREVER.", 'NEGÓCIO FECHADO!': 'DEAL!', 'BOA ESCOLHA. EU TERIA COMPRADO DOIS.': "GOOD CHOICE. I'D HAVE BOUGHT TWO.",
+'É SEU! SEM GARANTIA, SEM DEVOLUÇÃO.': "IT'S YOURS! NO WARRANTY, NO REFUNDS.", 'O OSSO AGRADECE!': 'MR. BONES THANKS YOU!', 'SEM MOEDA, SEM MERCADORIA, CAMPEÃO.': 'NO COINS, NO GOODS, CHAMP.',
+'FIADO SÓ AMANHÃ. E AMANHÃ NUNCA CHEGA.': 'CREDIT? TOMORROW. AND TOMORROW NEVER COMES.', 'TÁ CURTO DE GRANA? QUEBRA UMAS CAIXAS AÍ FORA.': 'SHORT ON CASH? GO SMASH SOME CRATES OUTSIDE.',
+'ESSE VOCÊ JÁ TEM. QUER DOIS PRA QUÊ?': 'YOU ALREADY HAVE THAT ONE. WHAT DO YOU NEED TWO FOR?', 'TÁ NO LIMITE, CAMPEÃO.': "THAT'S THE LIMIT, CHAMP.",
+'CUIDADO LÁ FORA. ELES NÃO DÃO DESCONTO.': "CAREFUL OUT THERE. THEY DON'T GIVE DISCOUNTS.", 'VOLTE SEMPRE... SE SOBREVIVER!': 'COME BACK ANYTIME... IF YOU SURVIVE!',
+// ---------------- story captions ----------------
+'SEIS ANOS ATRÁS. VESTIÁRIO, ANTES DA FINAL DO CINTURÃO.': 'SIX YEARS AGO. LOCKER ROOM, BEFORE THE TITLE FIGHT.',
+'NAQUELA NOITE, OS AGIOTAS FORAM ATRÁS DO BUCKY. PRA SALVAR A PRÓPRIA PELE, ELE ENTREGOU O ESQUEMA INTEIRO... E FOI PRESO JUNTO.': 'THAT NIGHT, THE LOAN SHARKS CAME FOR BUCKY. TO SAVE HIS OWN SKIN, HE GAVE UP THE WHOLE RACKET... AND WENT DOWN WITH THEM.',
+'O BUCKY FOI PRESO NAQUELA MESMA MANHÃ.': 'BUCKY WAS ARRESTED THAT SAME MORNING.', 'O GHOST GANHOU O CINTURÃO. E NUNCA FOI VISITAR O IRMÃO. NEM UMA VEZ.': 'GHOST WON THE BELT. AND NEVER VISITED HIS BROTHER. NOT ONCE.',
+'ENQUANTO ISSO, NO ALTO DA TORRE VÍBORA...': 'MEANWHILE, AT THE TOP OF VIPER TOWER...', 'O SOL NASCEU SOBRE PORTO NEON.': 'THE SUN ROSE OVER NEON HARBOR.',
+'E O CAMPEÃO... NUNCA MAIS PERDEU UMA LUTA.': 'AND THE CHAMPION... NEVER LOST A FIGHT AGAIN.', 'GHOST!!!': 'GHOST!!!', 'GHOST, NÃO VEM! É ISSO QUE ELE QUER!': "GHOST, DON'T COME! THAT'S WHAT HE WANTS!",
+'GHOST... LEVANTA... POR FAVOR...': 'GHOST... GET UP... PLEASE...', '"GHOST... LEVANTA... POR FAVOR..."': '"GHOST... GET UP... PLEASE..."', 'ME SOLTA, SEU NOJENTO!': 'LET ME GO, YOU CREEP!', 'NÃO! O BARCO!': 'NO! THE BOAT!',
+'HA': 'HA', '1UP': '1UP', 'SMG': 'SMG', 'FPS': 'FPS', 'R-SHIFT': 'R-SHIFT', 'RB / LB': 'RB / LB', 'MENU / VIEW': 'MENU / VIEW', 'ENTER / SPACE / A': 'ENTER / SPACE / A',
+// ---------------- dialogue ----------------
+'Viu o jornal? Soltaram o Bucky hoje de manhã.': 'Did you see the news? They let Bucky out this morning.',
+'Vi. Mas hoje não, Grace. Hoje eu não quero falar dele.': "I saw. But not tonight, Grace. Tonight I don't want to talk about him.",
+'Tá bom... então fala o que cê tá escondendo nesse bolso faz uma hora.': "Fine... then tell me what you've been hiding in that pocket for the last hour.",
+'Amor, cê tá suando mais que em dia de luta.': "Babe, you're sweating more than on fight night.",
+'Grace... passei a vida inteira batendo e apanhando. Você foi a única coisa que deu certo.': "Grace... I've spent my whole life hitting and getting hit. You're the only thing that ever went right.",
+'Casa comigo?': 'Will you marry me?', 'Sim. Sim! Mil vezes sim!': 'Yes. Yes! A thousand times yes!', 'Que barulho é esse?': "What's that noise?", 'Que porra é essa?': 'What the hell is that?',
+'Foi mal estragar o momento, campeão. Ordem do chefe.': 'Sorry to ruin the moment, champ. Boss\'s orders.', 'Fica atrás de mim.': 'Stay behind me.', 'Quem tá aí?!': "Who's there?!",
+'Seis anos numa cela, irmão. Seis anos pensando na tua cara.': 'Six years in a cell, brother. Six years thinking about your face.',
+'Quer ela de volta? Vem buscar na minha ilha.': 'Want her back? Come get her on my island.', 'Fica aí no chão. Que é o teu lugar.': "Stay down there on the floor. That's where you belong.",
+'Ghost! É armadilha, sai daqui!': "Ghost! It's a trap, get out of here!", '...Isso é culpa minha.': '...This is my fault.',
+'Irmão, me escuta. Eu devo dinheiro pra gente pesada. Gente que mata.': 'Brother, listen to me. I owe money to some heavy people. People who kill.',
+'Se você cair no terceiro round... eu pago tudo. Eu saio vivo dessa.': 'If you go down in the third round... I pay it all off. I walk out of this alive.',
+'Cê tá me pedindo pra entregar a final, Bucky?': "You're asking me to throw the final, Bucky?", 'Tô te pedindo pra salvar a vida do teu irmão de treino.': "I'm asking you to save your training brother's life.",
+'...Eu não vendo luta. Nem por você.': "...I don't sell fights. Not even for you.", 'Seis anos fingindo que aquela noite não aconteceu.': "Six years pretending that night didn't happen.",
+'Eu virei as costas pro meu irmão. E agora ele levou a única coisa que eu tenho.': 'I turned my back on my brother. And now he took the only thing I have.',
+'Cansei de fugir. Eu errei com o Bucky. E vou consertar isso hoje.': "I'm done running. I wronged Bucky. And I'm making it right tonight.", 'Chega de fugir.': 'No more running.',
+'Cadê ela? Fala logo.': 'Where is she? Talk.', 'Calma, calma! O chefe levou ela pro Cais 9, lá nas docas!': 'Easy, easy! The boss took her to Pier 9, down at the docks!',
+'Cê é doido. O Bucky saiu da cadeia maior do que entrou. O cara arranca porta de carro na mão.': "You're crazy. Bucky came out of prison bigger than he went in. The guy rips car doors off with his bare hands.",
+'Porta de carro não revida.': "Car doors don't hit back.", 'Meia-noite sai um barco de lá pra ilha dele. Depois disso, já era, mano.': "At midnight a boat leaves for his island. After that, it's over, man.",
+'Meia-noite... ainda dá tempo.': "Midnight... there's still time.", '*chhk* Ghost? Tá me ouvindo?': '*chhk* Ghost? Can you hear me?',
+'*chhk* Opa, campeão. Pegou o rádio do meu rapaz, é? Chegou mais longe do que eu apostei.': "*chhk* Well, champ. Took my guy's radio, huh? You got further than I bet.",
+'*chhk* A Grace tá aqui do meu lado. Fala oi pro seu herói, querida.': '*chhk* Grace is right here next to me. Say hi to your hero, sweetheart.',
+'Ele tá me levando pra ilha. Tem gente armada pra todo lado...': "He's taking me to the island. There are armed men everywhere...", 'Aguenta firme, Grace. Eu tô indo.': "Hang on, Grace. I'm coming.",
+'Mas aqui as docas são minhas. Cada contêiner desse tem gente minha dentro.': 'But these docks are mine. Every one of these containers has my people inside.',
+'Grace! Tô aqui! Tô vendo o barco!': "Grace! I'm here! I can see the boat!", '*chhk* Quer chegar na ilha, irmão? Barco cê não tem. Só sobrou um caminho.': "*chhk* Want to reach the island, brother? You've got no boat. There's only one way left.",
+'A tirolesa lá no topo da Torre Bucky. Ah... e eu acabei de mandar derrubar o elevador. E as escadas.': 'The zipline at the top of Bucky Tower. Oh... and I just had the elevator taken out. And the stairs.',
+'Elevador, escada... tanto faz.': 'Elevator, stairs... whatever.', 'Eu subo pela parede.': "I'll climb the walls.", 'Então eu subo na raça.': "Then I'll climb it the hard way.",
+'Tá ouvindo essa sirene? É a polícia. Aproveita a vista enquanto dá.': "Hear that siren? It's the police. Enjoy the view while you can.", 'Boa sorte subindo. *bzzzt*': 'Good luck climbing. *bzzzt*',
+'A tirolesa acabou no porto. A ilha tá do outro lado dessa tempestade.': 'The zipline ended at the port. The island is on the other side of this storm.',
+'Lá tá a ilha.': "There's the island.", 'Selva, ruínas... e a fortaleza lá no alto do vulcão.': 'Jungle, ruins... and the fortress up on the volcano.',
+'Então é aqui que você se esconde, Bucky.': "So this is where you hide, Bucky.", 'Voltou pra apanhar mais, irmão?': 'Came back for another beating, brother?',
+'Que isso aí na tua mão? Uma arma?': "What's that in your hand? A gun?", 'Larga esse brinquedo. Aqui é na mão, igual homem.': 'Drop the toy. Here we fight with our fists, like men.',
+'Lembra da final, irmão? Era só cair. Só isso.': 'Remember the final, brother? All you had to do was go down. That\'s it.', 'Eu lembro. E não me arrependo de não ter caído.': "I remember. And I don't regret staying up.",
+'Me arrependo de ter sumido depois. Isso eu errei com você, Bucky.': 'I regret disappearing afterwards. That I got wrong with you, Bucky.', 'Agora é tarde pra pedir desculpa.': "It's too late to say sorry now.",
+'Sem juiz. Sem gongo. Só nós dois.': 'No referee. No bell. Just the two of us.', 'Ainda não, campeão. Ainda não. Hehehe!': 'Not yet, champ. Not yet. Hehehe!', 'Voltei pra terminar.': "I came back to finish this.",
+'Chega! Você luta igual... igual a gente lutava na academia do Tadeu.': "Enough! You fight just like... like we used to fight at Tadeu's gym.", 'Cê lutou com raiva, Bucky. Eu lutei por ela.': 'You fought with rage, Bucky. I fought for her.',
+'Não... de novo não... COMO?!': 'No... not again... HOW?!', 'Ghost... de novo não.': 'Ghost... not again.', 'Ghost...': 'Ghost...', 'Ghost... eu...': 'Ghost... I...',
+'...Você não fugiu de mim dessa vez.': "...You didn't run from me this time.", 'Quando sair de novo... me procura. Dessa vez eu vou te visitar.': "When you get out again... come find me. This time I'll visit you.",
+'Tô. E te devo uma explicação. Te devo muitas. Eu te espero lá fora, tá bom?': "I am. And I owe you an explanation. I owe you a lot of them. I'll wait for you outside, okay?",
+'Grace... me interromperam lá no telhado. Deixa eu terminar.': 'Grace... they interrupted me back on the roof. Let me finish.', 'Idiota... meu idiota.': 'Idiot... my idiot.',
+'Aproveita o sol, Ghost. Eu adoro uma revanche.': 'Enjoy the sunshine, Ghost. I love a rematch.', 'Boa noite.': 'Good night.', 'Bucky.': 'Bucky.', 'Bucky... filho.': 'Bucky... son.',
+'Cê demorou, hein.': 'Took you long enough.', '...Cê percebeu, né?': '...You noticed, huh?', '...O Mestre Tadeu.': '...Master Tadeu.', 'Mestre?! O senhor tá... VIVO?!': "Master?! You're... ALIVE?!",
+'O Bucky... chorando pelo Mestre. Eu nunca nem fui no enterro.': "Bucky... crying over the Master. I never even went to the funeral.",
+'Sabia que o Bucky descia aqui toda semana? Ia visitar o túmulo de um velho no cemitério lá em cima.': 'Did you know Bucky came down here every week? He visited an old man\'s grave in the cemetery up top.',
+'Esse aí. Chorava feito criança. Não conta pra ele que eu falei, hein?': "That one. Cried like a baby. Don't tell him I said that, okay?",
+'Treinava. Até o Bucky me pagar pra esquecer. Mas ele tá indo longe demais.': "I trained there. Until Bucky paid me to forget. But he's going too far.",
+'Âncora?! Você treinava com a gente!': 'Anchor?! You trained with us!', 'A praia da ilha é logo ali. E Ghost... salva aquela moça. E salva ele também.': "The island beach is right over there. And Ghost... save that girl. And save him too.",
+'Ahoy, fantasma! Quer atravessar meu mar? Vai ter que passar por mim primeiro!': "Ahoy, ghost! Want to cross my sea? You'll have to get through me first!",
+'Meus tubarões-robô tão com fome. E o helicóptero do chefe tá de olho em você.': "My robo-sharks are hungry. And the boss's helicopter has its eye on you.",
+'*bzzt* Atenção, passageiros da Linha 7! Aqui é a Faísca, sua maquinista favorita.': '*bzzt* Attention, Line 7 passengers! This is Spark, your favorite conductor.',
+'Tem um fantasma no teto do meu trem? Que gracinha! Segura firme, que eu vou ACELERAR!': "There's a ghost on the roof of my train? How cute! Hold on tight, I'm about to SPEED UP!",
+'Pode acelerar. Eu não caio fácil.': "Go ahead and speed up. I don't fall easy.", 'Tá bom, tá bom! Você venceu. Desce na próxima estação, por favor.': 'Fine, fine! You win. Please get off at the next station.',
+'A rua tá cheia de capanga. O caminho mais rápido pra Torre é o metrô de carga.': 'The streets are crawling with thugs. The fastest way to the Tower is the freight subway.',
+'Um mercado inteiro escondido debaixo da cidade...': 'A whole market hidden under the city...', 'Psiu! Ei, você do cachecol! Passa na minha barraca. Preço de amigo!': 'Psst! Hey, you with the scarf! Stop by my stall. Friend prices!',
+'Eu não tenho amigo vendendo coisa no esgoto.': "I don't have friends selling stuff in the sewers.", 'EI! Quem deixou esse fantasma entrar no MEU mercado?!': 'HEY! Who let this ghost into MY market?!',
+'Quer a chave da Torre? Ganha no meu ringue. Se sair vivo, eu penso.': "Want the key to the Tower? Win in my ring. If you walk out alive, I'll think about it.",
+'Pode mandar. Eu tô aquecido.': "Bring it on. I'm warmed up.", 'Ai, minhas costas... Toma, garoto. A chave do elevador de serviço da Torre.': "Ow, my back... Here, kid. The key to the Tower's service elevator.",
+'O Bucky derrubou o elevador principal, mas a porta de serviço abre com ela.': 'Bucky took out the main elevator, but the service door opens with this.', 'Valeu, Dona Marreta.': 'Thanks, Madam Sledge.',
+'Não agradece. Some daqui antes que eu mude de ideia!': "Don't thank me. Get lost before I change my mind!", 'A Torre fica bem em cima do Mercado Subterrâneo. Boa sorte, fantasma.': 'The Tower sits right on top of the Underground Market. Good luck, ghost.',
+'Armadilha? Ele sabe. E veio igual. Sempre foi cabeça-dura.': 'A trap? He knows. And he came anyway. Always was hardheaded.', 'Então o fantasma voltou a lutar...': 'So the ghost is fighting again...',
+'Eu sou tudo que você deixou pra trás. A culpa. O silêncio. O irmão que você nunca visitou.': "I'm everything you left behind. The guilt. The silence. The brother you never visited.",
+'Me encontra nas ruínas. Se tiver coragem de se olhar no espelho.': 'Meet me in the ruins. If you have the guts to look in the mirror.',
+'Então vai. Eu fico aqui... bem mais leve.': "Then go. I'll stay here... a lot lighter.", 'Então vem.': 'Then come on.', 'Já enfrentei coisa pior hoje.': "I've faced worse today.",
+'O Bucky era só um investimento. E investimento ruim a gente corta.': 'Bucky was just an investment. And bad investments get cut.', 'Tsc. Pago esses caras pra quê, hein?': 'Tsk. What am I even paying these guys for?',
+'Aguenta firme, Grace. Tô chegando.': "Hang on, Grace. I'm almost there.", 'Trânsito.': 'Traffic.', 'CLIQUE ESQ.': 'L-CLICK', 'CLIQUE MEIO': 'M-CLICK', 'CLIQUE DIR.': 'R-CLICK', 'SHIFT DIR.': 'R-SHIFT', 'CTRL DIR.': 'R-CTRL', 'Gire o celular para a horizontal': 'Turn your phone sideways', 'pra jogar GHOST': 'to play GHOST', 'GHOST: Punho Fantasma': 'GHOST: Phantom Fist', 'Eu sei, Grace. Tô indo mesmo assim.': "I know, Grace. I'm coming anyway.", 'Se chegar vivo, a gente termina aquela luta. Sem juiz dessa vez.': "If you make it here alive, we finish that fight. No referee this time.", 'NO AR [BAIXO]+[SOCO]: PISÃO': 'IN THE AIR [BAIXO]+[SOCO]: STOMP', 'PARRY+[SOCO]: CONTRA-ATAQUE': 'PARRY+[SOCO]: COUNTER', 'CORRENDO+[SOCO]: SOCO VOADOR': 'RUNNING+[SOCO]: FLYING PUNCH', 'SEGURE [SOCO] OU [CARGA]: SOCO CARREGADO': 'HOLD [SOCO] OR [CARGA]: CHARGED PUNCH', '[ESQ/DIR] ANDA': '[ESQ/DIR] MOVE', '[PULO] PULA': '[PULO] JUMP', '[SOCO] SOCA (4 HITS)': '[SOCO] PUNCH (4 HITS)', '[CIMA]+[SOCO] GANCHO': '[CIMA]+[SOCO] UPPERCUT', '[BAIXO] DEFENDE/PARRY': '[BAIXO] BLOCK/PARRY', '[BAIXO]+[SOCO] RASTEIRA': '[BAIXO]+[SOCO] SWEEP', '[DASH]: DASH': '[DASH]: DASH', '[TIRO]: ATIRA ([CIMA]+[TIRO]: PRA CIMA)': '[TIRO]: SHOOT ([CIMA]+[TIRO]: UPWARD)', 'MÉDIO   MOEDAS FANTASMA': 'MEDIUM   PHANTOM COINS', 'NOTA: -': 'GRADE: -',
+};
+
+// ============================================================
+//  COMO ADICIONAR UM IDIOMA NOVO / HOW TO ADD A NEW LANGUAGE
+//  1) Copie o bloco I18N_EN inteiro, renomeie (ex.: I18N_ES) e troque
+//     só o texto da DIREITA de cada linha. A chave da esquerda (português)
+//     nunca muda. Mantenha os marcadores [PULO], [SOCO], [ESPECIAL],
+//     [DASH], [TIRO], [CARGA], [PAUSA], [CIMA], [BAIXO], [ESQ], [DIR],
+//     [ESQ/DIR], [VOLTAR]: o jogo troca pelas teclas reais do jogador.
+//  2) Registre em LANGS (logo abaixo):  es: { name: 'ESPAÑOL', html: 'es', match: /^es/i, dict: () => I18N_ES },
+//  3) Pronto: aparece na tela de idioma e em Opções. Frase que faltar
+//     no dicionário novo aparece em português, sem quebrar nada.
+//  A fonte do jogo só tem letras latinas (A-Z e acentos). Pra idiomas
+//  com outro alfabeto (russo, japonês...) é preciso desenhar as letras em FONT_RAW.
+// ============================================================
+const I18N_PTFIX = {
+'ESPAÇO DE NOVO NO AR': '[PULO] DE NOVO NO AR',
+'APERTE E (GASTA 1/4 DA BARRA DE KI)': 'APERTE [ESPECIAL] (GASTA 1/4 DA BARRA DE KI)',
+'NO AR, SEGURE A/D NA PAREDE + ESPAÇO': 'NO AR, SEGURE [ESQ/DIR] NA PAREDE + [PULO]',
+'W + E (GASTA 1/4 DA BARRA DE KI)': '[CIMA] + [ESPECIAL] (GASTA 1/4 DA BARRA DE KI)',
+'S + E (GASTA 1/3 DA BARRA DE KI)': '[BAIXO] + [ESPECIAL] (GASTA 1/3 DA BARRA DE KI)',
+'SOCO! CLIQUE 4 VEZES PRO COMBO COMPLETO': 'SOCO! APERTE [SOCO] 4 VEZES PRO COMBO COMPLETO',
+'DEFENDA SEGURANDO S. NA HORA CERTA = PARRY!': 'DEFENDA SEGURANDO [BAIXO]. NA HORA CERTA = PARRY!',
+'RASTEIRA: S + CLIQUE (PASSA POR BAIXO DE TIRO)': 'RASTEIRA: [BAIXO] + [SOCO] (PASSA POR BAIXO DE TIRO)',
+'GANCHO PRA CIMA: W + CLIQUE': 'GANCHO PRA CIMA: [CIMA] + [SOCO]',
+'DASH: SHIFT (TE DEIXA INVENCÍVEL UM INSTANTE)': 'DASH: [DASH] (TE DEIXA INVENCÍVEL UM INSTANTE)',
+'NO AR: S + CLIQUE = PISÃO EXPLOSIVO': 'NO AR: [BAIXO] + [SOCO] = PISÃO EXPLOSIVO',
+'CORRENDO + CLIQUE = SOCO VOADOR': 'CORRENDO + [SOCO] = SOCO VOADOR',
+'ARMA NA MÃO! ATIRE COM O BOTÃO DIREITO': 'ARMA NA MÃO! ATIRE COM [TIRO]',
+'BARRA KI CHEIA! SEGURE E = RAJADA FANTASMA': 'BARRA KI CHEIA! SEGURE [ESPECIAL] = RAJADA FANTASMA',
+'LUVA KI: APERTE E PRA SOLTAR BOLA DE KI': 'LUVA KI: APERTE [ESPECIAL] PRA SOLTAR BOLA DE KI',
+'INIMIGO CAÍDO: BAIXO + SOCO = GOLPE NO CHÃO': 'INIMIGO CAÍDO: [BAIXO] + [SOCO] = GOLPE NO CHÃO',
+'SEGURE E!': 'SEGURE [ESPECIAL]!',
+'SEGURE CLIQUE (OU K): SOCO CARREGADO · PARRY+CLIQUE: CONTRA-ATAQUE': 'SEGURE [SOCO] (OU [CARGA]): SOCO CARREGADO · PARRY+[SOCO]: CONTRA-ATAQUE',
+'ATIRADOR: QUANDO O LASER FICAR VERMELHO FIXO, SAIA DA FRENTE OU DEFENDA COM S!': 'ATIRADOR: QUANDO O LASER FICAR VERMELHO FIXO, SAIA DA FRENTE OU DEFENDA COM [BAIXO]!',
+'ESPAÇO / ENTER PRA CONTINUAR': '[PULO] / ENTER PRA CONTINUAR',
+'ESPAÇO: JOGAR': '[PULO]: JOGAR', 'ESC: VOLTAR': '[VOLTAR]: VOLTAR', 'ESPAÇO: COMPRAR': '[PULO]: COMPRAR', 'ESC: SAIR': '[VOLTAR]: SAIR', 'W: COMPRAR': '[CIMA]: COMPRAR',
+};
+
 // ---------- input ----------
+const LANGS = {
+  pt: { name: 'PORTUGUÊS (BRASIL)', html: 'pt-BR', match: /^pt/i, dict: () => ({}) },
+  en: { name: 'ENGLISH', html: 'en', match: /^en/i, dict: () => I18N_EN },
+};
+function langIds() { return Object.keys(LANGS); }
+// No console do navegador: GHOST_exportarFrases()  -> baixa um .json com todas as frases (PT -> cada idioma)
+window.GHOST_exportarFrases = function () {
+  const keys = new Set([...Object.keys(I18N_EN), ...Object.keys(I18N_PTFIX), ...I18N.miss]);
+  const out = { _como_usar: 'Traduza o texto da direita. A chave (português) não muda. Mantenha os [MARCADORES].', idiomas: {} };
+  for (const id of langIds()) { const d = LANGS[id].dict(), o = {}; for (const k of keys) o[k] = id === 'pt' ? (I18N_PTFIX[k] || k) : (d[k] != null ? d[k] : ''); out.idiomas[id] = o; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: 'application/json' })); a.download = 'ghost_frases.json'; a.click();
+  return keys.size + ' frases';
+};
 const Input = {
   held: {}, prev: {}, now: {}, latch: {},
   touch: false,
-  keymap: {
-    KeyA: 'left', KeyD: 'right', KeyW: 'up', KeyS: 'down',
-    Space: 'jump', KeyK: 'jump',
-    KeyJ: 'punch', KeyK: 'charge',
-    KeyL: 'special', KeyE: 'special', ShiftLeft: 'dash', ShiftRight: 'dash',
-    Enter: 'enter', NumpadEnter: 'enter', Escape: 'start', KeyP: 'start',
-    KeyM: 'mute',
+  keymap: {}, dev: 'kb', capture: null,
+  rebuild() {
+    const m = {};
+    const add = (c, a) => { if (!c) return; (m[c] || (m[c] = [])).push(a); };
+    for (const a of BIND_ACTIONS) for (const c of (Settings.d.binds[a] || [])) add(c, a);
+    add('Enter', 'enter'); add('NumpadEnter', 'enter'); add('KeyM', 'mute'); add('Escape', 'back'); add('Backspace', 'back');
+    this.keymap = m;
+  },
+  press(code, on) {
+    const acts = this.keymap[code]; if (!acts) return false;
+    for (const a of acts) { this.held[a] = on; if (on) this.latch[a] = true; }
+    return true;
+  },
+  rumble(str = 0.5, ms = 120) {
+    if (!Settings.d.rumble || this.dev !== 'pad') return;
+    try { const gps = navigator.getGamepads ? navigator.getGamepads() : []; for (const g of gps) if (g && g.vibrationActuator) { g.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: Math.min(1, str), weakMagnitude: Math.min(1, str * 0.8) }); break; } } catch (e) {}
   },
   virt: {},
   pad: {},
   init() {
+    this.rebuild();
     window.addEventListener('keydown', e => {
-      const a = this.keymap[e.code];
-      if (a) { this.held[a] = true; this.latch[a] = true; e.preventDefault(); }
+      this.dev = 'kb';
+      if (this.capture) { e.preventDefault(); if (!e.repeat) { const cb = this.capture; this.capture = null; cb(e.code, 'kb'); } return; }
+      if (e.code === 'F11') return;
+      if (this.press(e.code, true)) e.preventDefault();
       Audio2.unlock();
     });
     window.addEventListener('keyup', e => {
-      const a = this.keymap[e.code];
-      if (a) { this.held[a] = false; e.preventDefault(); }
+      if (this.press(e.code, false)) e.preventDefault();
     });
-    window.addEventListener('blur', () => { this.held = {}; this.virt = {}; });
+    window.addEventListener('blur', () => { this.held = {}; this.virt = {}; if (typeof G !== 'undefined' && G.autoPause && Settings.d.autoPause) G.autoPause(); });
     // touch buttons
     document.querySelectorAll('[data-btn]').forEach(el => {
       const a = el.dataset.btn;
@@ -131,27 +606,39 @@ const Input = {
     canvas.addEventListener('pointerdown', (ev) => { this.virt.tap = true; const r = canvas.getBoundingClientRect(); this.tapPos = { x: (ev.clientX - r.left) / r.width * W, y: (ev.clientY - r.top) / r.height * H }; Audio2.unlock(); });
     window.addEventListener('contextmenu', e => e.preventDefault());
     window.addEventListener('mousedown', e => {
-      if (e.button === 0) { this.held.punch = true; this.latch.punch = true; }
-      if (e.button === 2) { this.held.shoot = true; this.latch.shoot = true; }
+      if (e.pointerType === 'touch' || this.touchT > performance.now() - 600) return;
+      this.dev = 'kb';
+      if (this.capture) { e.preventDefault(); const cb = this.capture; this.capture = null; cb('Mouse' + e.button, 'kb'); return; }
+      this.press('Mouse' + e.button, true);
       Audio2.unlock();
     });
-    window.addEventListener('mouseup', e => {
-      if (e.button === 0) this.held.punch = false;
-      if (e.button === 2) this.held.shoot = false;
-    });
+    window.addEventListener('mouseup', e => { this.press('Mouse' + e.button, false); });
+    window.addEventListener('touchstart', () => { this.touchT = performance.now(); this.dev = 'touch'; }, { passive: true });
+    window.addEventListener('gamepadconnected', () => { this.dev = 'pad'; });
+    window.addEventListener('gamepaddisconnected', () => { if (G && G.state === 'play' && Settings.d.autoPause) G.autoPause && G.autoPause(); if (this.dev === 'pad') this.dev = 'kb'; });
     window.addEventListener('touchstart', () => { if (!this.touch) { this.touch = true; document.body.classList.add('touch'); } }, { passive: true });
   },
   pollPad() {
     this.pad = {};
     const gps = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const g of gps) {
-      if (!g) continue;
-      const b = i => g.buttons[i] && g.buttons[i].pressed;
+      if (!g || !g.connected) continue;
+      const b = i => !!(g.buttons[i] && (g.buttons[i].pressed || g.buttons[i].value > 0.5));
       const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
+      const any = g.buttons.some((x, i) => i < 17 && x && x.pressed) || Math.abs(ax) > 0.5 || Math.abs(ay) > 0.5;
+      if (any) this.dev = 'pad';
+      this.padName = g.id;
+      // rebinding: wait for a fresh button press
+      if (this.capture && this.captureKind === 'pad') {
+        const prev = this.padPrevBtn || [];
+        for (let i = 0; i < g.buttons.length && i < 17; i++) if (b(i) && !prev[i]) { const cb = this.capture; this.capture = null; this.padPrevBtn = g.buttons.map((x, k) => b(k)); cb(i, 'pad'); return; }
+        this.padPrevBtn = g.buttons.map((x, k) => b(k)); return;
+      }
+      this.padPrevBtn = g.buttons.map((x, k) => b(k));
       this.pad.left = b(14) || ax < -0.4; this.pad.right = b(15) || ax > 0.4;
       this.pad.up = b(12) || ay < -0.5; this.pad.down = b(13) || ay > 0.5;
-      this.pad.jump = b(0); this.pad.punch = b(2) || b(1); this.pad.special = b(3); this.pad.dash = b(5) || b(4); this.pad.shoot = b(7) || b(6);
-      this.pad.start = b(9);
+      for (const a of PAD_ACTIONS) for (const i of (Settings.d.pad[a] || [])) if (i != null && b(i)) this.pad[a] = true;
+      if (b(1)) this.pad.back = true;
       break;
     }
   },
@@ -159,7 +646,7 @@ const Input = {
     this.pollPad();
     this.prev = this.now;
     this.now = {};
-    for (const k of ['left', 'right', 'up', 'down', 'jump', 'punch', 'special', 'dash', 'shoot', 'start', 'enter', 'mute', 'tap', 'charge'])
+    for (const k of ['left', 'right', 'up', 'down', 'jump', 'punch', 'special', 'dash', 'shoot', 'start', 'enter', 'mute', 'tap', 'charge', 'back'])
       this.now[k] = !!(this.held[k] || this.virt[k] || this.pad[k] || this.latch[k]);
     this.virt.tap = false; this.latch = {};
     this.stash = this.carryNext || {}; this.carryNext = null;
@@ -207,16 +694,16 @@ const FONT_RAW = {
   '—': '00000000000000011111000000000000000', '↑': '00100011101010100100001000010000100', '↓': '00100001000010000100101010111000100',
   '←': '00000001000100011111010000010000000', '→': '00000001000001011111000100010000000', '·': '00000000000000000100000000000000000',
   '▲': '00000000000010001110111110000000000', '▼': '00000000001111101110001000000000000',
-  '×': '00000000001000101010001000101010001', '◀': '00001000110011101111001110001100001', '▶': '10000110001110011110111001100010000', '♪': '00110001010010000100011101111001110', '★': '00100001001111101110011100101010001',
+  '×': '00000000001000101010001000101010001', '◀': '00001000110011101111001110001100001', '▶': '10000110001110011110111001100010000', '♪': '00110001010010000100011101111001110', '★': '00100001001111101110011100101010001', '○': '01110100011000110001100011000101110', '□': '11111100011000110001100011000111111', '△': '00100001000101001010100011000111111', '✕': '00000100010101000100010101000100000', '¡': '00100000000010000100001000010000100', '¿': '00100000000010001000100001000101110', 'ß': '01110100011001010001100011011010110', 'Ø': '01111100111010110101110011000111110', 'Œ': '01111101001010110100101001010001111', 'Æ': '01111101001010111110101001010010111', '«': '00000001010101010100001010000000000', '»': '00000101000010100101010100000000000', '€': '00111010001111001000111100100000111', '£': '00110010010100011100010000100011111', '$': '00100011111010001110001011111000100', '@': '01110100011011110101101111000001110', '~': '00000000000100010101000100000000000',
 };
 const ACC = {
   'Á': ['A', 'acute'], 'À': ['A', 'grave'], 'Â': ['A', 'circ'], 'Ã': ['A', 'tilde'],
   'É': ['E', 'acute'], 'Ê': ['E', 'circ'], 'Í': ['I', 'acute'], 'Ó': ['O', 'acute'],
-  'Ô': ['O', 'circ'], 'Õ': ['O', 'tilde'], 'Ú': ['U', 'acute'], 'Ç': ['C', 'ced'], 'Ü': ['U', 'acute'],
+  'Ô': ['O', 'circ'], 'Õ': ['O', 'tilde'], 'Ú': ['U', 'acute'], 'Ç': ['C', 'ced'], 'Ü': ['U', 'uml'], 'Ñ': ['N', 'tilde'], 'È': ['E', 'grave'], 'Ì': ['I', 'grave'], 'Ò': ['O', 'grave'], 'Ù': ['U', 'grave'], 'Î': ['I', 'circ'], 'Û': ['U', 'circ'], 'Ä': ['A', 'uml'], 'Ë': ['E', 'uml'], 'Ï': ['I', 'uml'], 'Ö': ['O', 'uml'], 'Ÿ': ['Y', 'uml'], 'Å': ['A', 'ring'], 'Ý': ['Y', 'acute'],
 };
 const ACC_MARKS = {
   acute: [[3, -2], [2, -1]], grave: [[1, -2], [2, -1]], circ: [[2, -2], [1, -1], [3, -1]],
-  tilde: [[1, -2], [2, -2], [4, -2], [0, -1], [2, -1], [3, -1]], ced: [[2, 7], [1, 8]],
+  tilde: [[1, -2], [2, -2], [4, -2], [0, -1], [2, -1], [3, -1]], ced: [[2, 7], [1, 8]], uml: [[1, -2], [3, -2]], ring: [[2, -3], [1, -2], [3, -2], [2, -1]],
 };
 const FONT = {};
 for (const k in FONT_RAW) {
@@ -224,13 +711,14 @@ for (const k in FONT_RAW) {
   for (let i = 0; i < 35; i++) if (s[i] === '1') px.push([i % 5, (i / 5) | 0]);
   FONT[k] = px;
 }
+function TX(str) { str = L(String(str)); return str.indexOf('[') >= 0 ? fixButtons(str) : str; }
 function textWidth(str, scale = 1) {
   let w = 0;
-  for (const ch of String(str).toUpperCase()) w += (ch === ' ' ? 4 : 6) * scale;
+  for (const ch of TX(str).toUpperCase()) w += (ch === ' ' ? 4 : 6) * scale;
   return Math.max(0, w - scale);
 }
 function drawText(str, x, y, color = '#fff', scale = 1, shadow = '#000', align = 'left') {
-  str = String(str).toUpperCase();
+  str = TX(str).toUpperCase();
   if (align === 'center') x -= textWidth(str, scale) / 2;
   else if (align === 'right') x -= textWidth(str, scale);
   x = Math.round(x); y = Math.round(y);
@@ -252,7 +740,7 @@ function drawText(str, x, y, color = '#fff', scale = 1, shadow = '#000', align =
 }
 // word wrap by pixel width
 function wrapText(str, maxW, scale = 1) {
-  const words = String(str).split(' ');
+  const words = TX(str).split(' ');
   const lines = []; let cur = '';
   for (const w of words) {
     const t = cur ? cur + ' ' + w : w;
@@ -307,10 +795,10 @@ const Audio2 = {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       this.ctx = new AC();
-      this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.55;
+      this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : this.masterVol();
       this.master.connect(this.ctx.destination);
       this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = this.musVol(); this.musicGain.connect(this.master);
-      this.sfxGain = this.ctx.createGain(); this.sfxGain.gain.value = 0.7; this.sfxGain.connect(this.master);
+      this.sfxGain = this.ctx.createGain(); this.sfxGain.gain.value = this.sfxVol(); this.sfxGain.connect(this.master);
       const len = this.ctx.sampleRate;
       this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const d = this.noiseBuf.getChannelData(0);
@@ -321,7 +809,14 @@ const Audio2 = {
   toggleMute() {
     this.muted = !this.muted;
     store('muted', this.muted);
-    if (this.master) this.master.gain.value = this.muted ? 0 : 0.55;
+    if (this.master) this.master.gain.value = this.muted ? 0 : this.masterVol();
+  },
+  masterVol() { return 0.55 * Settings.d.vol / 8; },
+  sfxVol() { return 0.7 * Settings.d.sfx / 8; },
+  applyVolumes() {
+    if (!this.ctx) return;
+    try { this.master.gain.cancelScheduledValues(this.ctx.currentTime); this.musicGain.gain.cancelScheduledValues(this.ctx.currentTime); } catch (e) {}
+    this.master.gain.value = this.muted ? 0 : this.masterVol(); this.musicGain.gain.value = this.musVol(); this.sfxGain.gain.value = this.sfxVol();
   },
   // ---- primitive voices ----
   tone(type, f0, f1, dur, vol = 0.3, when = 0, dest) {
@@ -406,9 +901,9 @@ const Audio2 = {
     }
   },
   MUSVOL: [0.2, 0.13, 0.07, 0],
-  musVol() { const i = store('musVolI'); return this.MUSVOL[i == null ? 1 : i]; },
-  musVolName() { const i = store('musVolI'); return ['ALTA', 'MÉDIA', 'BAIXA', 'DESLIGADA'][i == null ? 1 : i]; },
-  cycleMusVol() { const i = store('musVolI'); const n = ((i == null ? 1 : i) + 1) % 4; store('musVolI', n); if (this.musicGain) { try { this.musicGain.gain.cancelScheduledValues(this.ctx.currentTime); } catch (e) {} this.musicGain.gain.value = this.MUSVOL[n]; } },
+  musVol() { return 0.2 * Settings.d.mus / 10; },
+  musVolName() { const v = Settings.d.mus; return v === 0 ? 'DESLIGADA' : v >= 9 ? 'ALTA' : v >= 5 ? 'MÉDIA' : 'BAIXA'; },
+  cycleMusVol() { const v = Settings.d.mus, n = v >= 9 ? 6 : v >= 5 ? 3 : v > 0 ? 0 : 10; Settings.set('mus', n); },
   // ---- music sequencer ----
   play(name) {
     if (this.songName === name && this.song) return;
@@ -2660,7 +3155,7 @@ class Player {
     const fin = ATK[type] ? !!ATK[type].fin || type === 'upper' : type === 'dive';
     G.combo.n++; G.combo.t = 110;
     G.hitstop = Math.max(G.hitstop, fin ? 7 : 4);
-    G.shake = Math.max(G.shake, fin ? 4 : 2);
+    G.shake = Math.max(G.shake, fin ? 4 : 2); Input.rumble(fin ? 0.55 : 0.25, fin ? 120 : 60);
     this.meter = Math.min(100, this.meter + (fin ? 9 : 6) * DIFF().ki * (G.owns('amuleto') ? 1.5 : 1));
     const hx = e.x + e.w / 2 - this.f * 4, hy = e.y + e.h * 0.4;
     FX.add({ type: 'phantom', x: hx, y: hy, life: fin ? 22 : 14, size: fin ? 16 : 10, f: this.f, kick: type === 'kick' || type === 'sweep' || type === 'tornado' });
@@ -2773,7 +3268,7 @@ class Player {
       if (this.hearts <= 0) { this.hearts = 0; this.die(false); return true; }
       this.inv = DIFF().inv || 100;
     }
-    this.hurtT = 16; this.vx = dir * 3; this.vy = -3.5;
+    this.hurtT = 16; this.vx = dir * 3; this.vy = -3.5; Input.rumble(0.8, 220);
     if (!groundAhead(this, G.lv, dir) && this.onGround) this.vx = dir * 0.6;
     if (this.onMover && this.onMover.kind === 'jetski') { this.vx = this.onMover.vx; this.vy = -2.6; } // no jet-ski o golpe não te joga na água
     return true;
@@ -5391,7 +5886,7 @@ class Sign {
     const near = Math.abs(p.cx - this.x) < 26 && Math.abs(p.feet - this.y) < 40;
     if (near && !this.near) { this.shown = 0; Audio2.sfx('blip'); }
     this.near = near;
-    if (near) this.shown += 1.2; else this.shown = 0;
+    if (near) this.shown += 1.2 * Settings.textMul(); else this.shown = 0;
   }
   draw(cx, cy, theme) {
     const x = Math.round(this.x - cx), y = Math.round(this.y - cy);
@@ -5409,7 +5904,7 @@ class Sign {
   }
   drawText() {
     if (!this.near) return;
-    const full = fixButtons(this.text); const lines = wrapText(full, 300);
+    const full = TX(this.text); const lines = wrapText(full, 300);
     const bh = lines.length * 10 + 12;
     const bx = 44, by = Tutorial.cur ? 76 : 26;
     ctx.globalAlpha = 0.88; rect(bx, by, W - 88, bh, '#0b0712'); ctx.globalAlpha = 1;
@@ -5419,12 +5914,268 @@ class Sign {
     lines.forEach((l, i) => { const s = l.slice(0, Math.max(0, left)); left -= l.length + 1; drawText(s, W / 2 - textWidth(l) / 2, by + 7 + i * 10, '#f0e8ff', 1, '#000'); });
   }
 }
-// show the correct button names for keyboard / touch
-function fixButtons(s) {
-  const t = Input.touch;
-  return s.replace(/\[PULO\]/g, t ? 'PULO' : 'ESPAÇO').replace(/\[SOCO\]/g, t ? 'SOCO' : 'CLIQUE ESQUERDO').replace(/\[ESPECIAL\]/g, t ? 'KI' : 'E').replace(/\[DASH\]/g, t ? 'DASH' : 'SHIFT').replace(/\[TIRO\]/g, t ? 'TIRO' : 'BOTÃO DIREITO')
-    .replace(/\[ESQ\/DIR\]/g, t ? '◀ ▶' : 'A/D').replace(/\[CIMA\]/g, t ? '▲' : 'W').replace(/\[BAIXO\]/g, t ? '▼' : 'S');
-}
+
+
+// ============================================================
+//  OPTIONS menu (from title and pause): language, keyboard/mouse
+//  remapping, gamepad remapping, audio, screen, accessibility, assist
+// ============================================================
+const ACT_NAMES = {
+  left: 'ANDAR PRA ESQUERDA', right: 'ANDAR PRA DIREITA', up: 'CIMA (GANCHO / MIRAR)', down: 'BAIXO (DEFESA / RASTEIRA)',
+  jump: 'PULAR', punch: 'SOCO', charge: 'SOCO CARREGADO', special: 'KI / PODER ESPECIAL', dash: 'DASH', shoot: 'ATIRAR', start: 'PAUSA',
+};
+const Options = {
+  page: 'main', sel: 1, col: 0, scroll: 0, from: 'title', msg: null, msgT: 0, pending: null, capT: 0,
+  open(from) {
+    this.from = from; this.page = 'main'; this.sel = this.firstSel(); this.scroll = 0; this.col = 0; this.msg = null;
+    G.prevState = G.state; G.state = 'options'; Audio2.sfx('pause');
+  },
+  close() {
+    Input.capture = null; Audio2.sfx('pause');
+    G.state = this.from === 'pause' ? 'pause' : 'title';
+    if (G.state === 'title') { G.titleMenu = Screens.titleMenuItems(); G.menuSel = Math.min(G.menuSel, G.titleMenu.length - 1); }
+  },
+  onoff(v) { return v ? 'SIM' : 'NÃO'; },
+  items() {
+    const S = Settings.d;
+    if (this.page === 'keys') {
+      return BIND_ACTIONS.map(a => ({ kind: 'bind', a, label: ACT_NAMES[a] }))
+        .concat([{ kind: 'btn', label: 'RESTAURAR TECLAS PADRÃO', act: () => { S.binds = JSON.parse(JSON.stringify(DEFAULT_BINDS)); Settings.save(); Settings.apply(); this.flash('TECLAS RESTAURADAS'); } },
+                 { kind: 'btn', label: 'VOLTAR', act: () => this.go('main') }]);
+    }
+    if (this.page === 'pad') {
+      return PAD_ACTIONS.map(a => ({ kind: 'padbind', a, label: ACT_NAMES[a] }))
+        .concat([{ kind: 'info', label: 'MOVIMENTO: ANALÓGICO ESQUERDO OU SETAS' },
+                 { kind: 'btn', label: 'RESTAURAR BOTÕES PADRÃO', act: () => { S.pad = JSON.parse(JSON.stringify(DEFAULT_PAD)); Settings.save(); this.flash('BOTÕES RESTAURADOS'); } },
+                 { kind: 'btn', label: 'VOLTAR', act: () => this.go('main') }]);
+    }
+    const cyc = (k, n, names) => ({ kind: 'val', k, n, names });
+    return [
+      { kind: 'head', label: 'GERAL' },
+      { kind: 'val', k: 'lang', label: 'IDIOMA / LANGUAGE', names: langIds().map(id => LANGS[id].name), raw: true, get: () => Math.max(0, langIds().indexOf(S.lang)), set: v => { Settings.set('lang', langIds()[v]); I18N.cache.clear(); } },
+      { kind: 'btn', label: 'TECLADO E MOUSE', act: () => this.go('keys'), arrow: true },
+      { kind: 'btn', label: 'CONTROLE (GAMEPAD)', act: () => this.go('pad'), arrow: true },
+      { kind: 'head', label: 'ÁUDIO' },
+      { kind: 'bar', k: 'vol', label: 'VOLUME GERAL', max: 10 },
+      { kind: 'bar', k: 'mus', label: 'MÚSICA', max: 10 },
+      { kind: 'bar', k: 'sfx', label: 'EFEITOS SONOROS', max: 10 },
+      { kind: 'val', label: 'SOM', names: ['DESLIGADO', 'LIGADO'], get: () => Audio2.muted ? 0 : 1, set: v => { if (!!v === Audio2.muted) Audio2.toggleMute(); } },
+      { kind: 'head', label: 'TELA E ACESSIBILIDADE' },
+      Object.assign(cyc('shake', 3, ['DESLIGADO', 'METADE', 'NORMAL']), { label: 'TREMOR DE TELA' }),
+      Object.assign(cyc('flashes', 2, ['REDUZIDOS', 'NORMAIS']), { label: 'CLARÕES NA TELA' }),
+      Object.assign(cyc('textSpeed', 3, ['NORMAL', 'RÁPIDA', 'INSTANTÂNEA']), { label: 'VELOCIDADE DO TEXTO' }),
+      Object.assign(cyc('hints', 2, ['NÃO', 'SIM']), { label: 'DICAS DE COMANDOS' }),
+      Object.assign(cyc('timer', 2, ['NÃO', 'SIM']), { label: 'CRONÔMETRO' }),
+      Object.assign(cyc('fps', 2, ['NÃO', 'SIM']), { label: 'MOSTRAR FPS' }),
+      Object.assign(cyc('rumble', 2, ['NÃO', 'SIM']), { label: 'VIBRAÇÃO DO CONTROLE' }),
+      Object.assign(cyc('autoPause', 2, ['NÃO', 'SIM']), { label: 'PAUSAR AO SAIR DA JANELA' }),
+      Object.assign(cyc('touchAlpha', 3, ['TRANSPARENTES', 'MÉDIOS', 'SÓLIDOS']), { label: 'BOTÕES DE TOQUE' }),
+      { kind: 'btn', label: 'TELA CHEIA', act: () => this.fullscreen() },
+      { kind: 'head', label: 'ASSISTÊNCIA' },
+      Object.assign(cyc('speed', 4, ['100%', '90%', '75%', '60%']), { label: 'VELOCIDADE DO JOGO' }),
+      Object.assign(cyc('infLives', 2, ['NÃO', 'SIM']), { label: 'VIDAS INFINITAS' }),
+      { kind: 'head', label: '' },
+      { kind: 'btn', label: 'RESTAURAR TUDO AO PADRÃO', act: () => { Settings.resetAll(); I18N.cache.clear(); if (Audio2.muted) Audio2.toggleMute(); this.flash('PADRÕES RESTAURADOS'); } },
+      { kind: 'btn', label: 'VOLTAR', act: () => this.close() },
+    ];
+  },
+  firstSel() { const it = this.items(); for (let i = 0; i < it.length; i++) if (it[i].kind !== 'head' && it[i].kind !== 'info') return i; return 0; },
+  go(page) { this.page = page; this.sel = this.firstSel(); this.scroll = 0; this.col = 0; Audio2.sfx('select'); },
+  flash(m) { this.msg = m; this.msgT = 120; },
+  fullscreen() {
+    try {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen).call(document.documentElement);
+    } catch (e) { this.flash('USE F11 PRA TELA CHEIA'); }
+  },
+  valueOf(it) {
+    const S = Settings.d;
+    if (it.kind === 'val') return it.get ? it.get() : S[it.k];
+    if (it.kind === 'bar') return S[it.k];
+    return 0;
+  },
+  change(it, dir) {
+    const S = Settings.d;
+    if (it.kind === 'bar') { const v = clamp(S[it.k] + dir, 0, it.max); if (v !== S[it.k]) { Settings.set(it.k, v); Audio2.sfx('blip'); } return; }
+    if (it.kind === 'val') {
+      const n = it.names.length, v = (this.valueOf(it) + dir + n) % n;
+      if (it.set) it.set(v); else Settings.set(it.k, v);
+      Audio2.sfx('blip');
+    }
+  },
+  startCapture(it) {
+    this.capT = 0;
+    if (it.kind === 'bind') {
+      Input.captureKind = 'kb';
+      Input.capture = (code) => { this.pending = { it, code, col: this.col }; };
+    } else {
+      Input.captureKind = 'pad';
+      Input.capture = (btn) => { this.pending = { it, btn }; };
+    }
+    Audio2.sfx('select');
+  },
+  applyPending() {
+    const p = this.pending; this.pending = null; const S = Settings.d;
+    if (p.it.kind === 'bind') {
+      const a = p.it.a, col = p.col, code = p.code;
+      if (code === 'Escape' && a !== 'start') { this.flash('CANCELADO'); return; }
+      if (code === 'Backspace' || code === 'Delete') {
+        if (col === 0) { this.flash('A TECLA PRINCIPAL NÃO PODE FICAR VAZIA'); return; }
+        S.binds[a][1] = null; Settings.save(); Settings.apply(); this.flash('TECLA REMOVIDA'); return;
+      }
+      const old = S.binds[a][col];
+      for (const b of BIND_ACTIONS) for (let c = 0; c < 2; c++) if (S.binds[b][c] === code && !(b === a && c === col)) {
+        S.binds[b][c] = old || null;
+        if (!S.binds[b][0]) { S.binds[b][0] = S.binds[b][1]; S.binds[b][1] = null; }
+        if (!S.binds[b][0]) S.binds[b][0] = DEFAULT_BINDS[b][0] !== code ? DEFAULT_BINDS[b][0] : DEFAULT_BINDS[b][1];
+        this.flash(L('TROCADA COM: ') + L(ACT_NAMES[b]));
+      }
+      S.binds[a][col] = code; Settings.save(); Settings.apply(); Audio2.sfx('coin');
+    } else {
+      const a = p.it.a, btn = p.btn, old = (S.pad[a] || [])[0];
+      for (const b of PAD_ACTIONS) if (b !== a && S.pad[b] && S.pad[b].includes(btn)) { S.pad[b] = S.pad[b].map(x => x === btn ? old : x).filter(x => x != null); if (!S.pad[b].length) S.pad[b] = [old]; this.flash(L('TROCADO COM: ') + L(ACT_NAMES[b])); }
+      S.pad[a] = [btn].concat((S.pad[a] || []).slice(1).filter(x => x !== btn)); Settings.save(); Audio2.sfx('coin');
+    }
+  },
+  rowsVisible() { return this.page === 'main' ? 13 : 14; },
+  rowY(i) { return 40 + (i - this.scroll) * 12; },
+  update() {
+    if (this.msgT > 0) this.msgT--;
+    if (this.pending) { this.applyPending(); this.coolT = 12; return; }
+    if (this.coolT > 0) { this.coolT--; if (this.coolT === 0 && (Input.down('jump') || Input.down('punch') || Input.down('enter'))) this.coolT = 1; return; }
+    if (Input.capture) {
+      this.capT++;
+      if (Input.captureKind === 'pad' && (Input.pressed('back') && Input.dev === 'kb' || this.capT > 420)) { Input.capture = null; this.flash('CANCELADO'); }
+      if (Input.captureKind === 'kb' && this.capT > 600) { Input.capture = null; this.flash('CANCELADO'); }
+      return;
+    }
+    const items = this.items(); const n = items.length;
+    const selectable = i => items[i] && items[i].kind !== 'head' && items[i].kind !== 'info';
+    const move = d => { let i = this.sel; for (let k = 0; k < n; k++) { i = (i + d + n) % n; if (selectable(i)) break; } this.sel = i; Audio2.sfx('blip'); };
+    if (Input.pressed('back') || (Input.pressed('start') && !Input.capture)) { if (this.page !== 'main') this.go('main'); else this.close(); return; }
+    if (Input.pressed('up')) move(-1);
+    if (Input.pressed('down')) move(1);
+    if (!selectable(this.sel)) move(1);
+    const it = items[this.sel];
+    // mouse / touch: click a row to select it, click again to use it
+    let tapUse = false;
+    if (Input.pressed('tap') && Input.tapPos) {
+      const ty = Input.tapPos.y, row = Math.floor((ty - 37) / 12) + this.scroll;
+      if (ty > 34 && row >= 0 && row < n && selectable(row)) {
+        if (row !== this.sel) { this.sel = row; Audio2.sfx('blip'); return; }
+        tapUse = true;
+        if ((it.kind === 'bind') && Input.tapPos.x > 0) this.col = Input.tapPos.x > 318 ? 1 : 0;
+        if ((it.kind === 'bar' || it.kind === 'val') && Input.tapPos.x < 280) { this.change(it, -1); return; }
+      }
+    }
+    if (it.kind === 'bind') { if (Input.pressed('left')) { this.col = 0; Audio2.sfx('blip'); } if (Input.pressed('right')) { this.col = 1; Audio2.sfx('blip'); } }
+    else if (it.kind === 'bar' || it.kind === 'val') { if (Input.pressed('left')) this.change(it, -1); if (Input.pressed('right')) this.change(it, 1); }
+    const confirm = tapUse || Input.pressed('jump') || Input.pressed('enter') || (Input.pressed('punch') && !Input.pressed('tap'));
+    if (confirm) {
+      if (it.kind === 'btn') it.act();
+      else if (it.kind === 'val') this.change(it, 1);
+      else if (it.kind === 'bar') this.change(it, 1);
+      else if (it.kind === 'bind' || it.kind === 'padbind') this.startCapture(it);
+    }
+    // keep the selection on screen
+    const vis = this.rowsVisible();
+    if (this.sel < this.scroll + 1) this.scroll = Math.max(0, this.sel - 1);
+    if (this.sel > this.scroll + vis - 2) this.scroll = Math.min(Math.max(0, n - vis), this.sel - vis + 2);
+  },
+  draw() {
+    // background: the screen we came from, dimmed
+    if (this.from === 'pause') G.drawPlay(); else Screens.titleDraw(true);
+    ctx.globalAlpha = 0.86; rect(0, 0, W, H, '#07040c'); ctx.globalAlpha = 1;
+    for (let y = 0; y < H; y += 3) { ctx.globalAlpha = 0.06; rect(0, y, W, 1, '#000'); } ctx.globalAlpha = 1;
+    const title = this.page === 'keys' ? 'TECLADO E MOUSE' : this.page === 'pad' ? 'CONTROLE (GAMEPAD)' : 'OPÇÕES';
+    drawText(title, W / 2, 10, '#ffffff', 2, '#c02040', 'center');
+    rect(30, 30, W - 60, 1, '#3a2450');
+    const items = this.items(), vis = this.rowsVisible(), S = Settings.d;
+    if (this.page === 'keys') { drawText('PRINCIPAL', 268, 32, '#7a6a98', 1, null, 'center'); drawText('ALTERNATIVA', 352, 32, '#7a6a98', 1, null, 'center'); }
+    if (this.page === 'pad') {
+      const gps = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+      const nm = gps.length ? gps[0].id.replace(/\(.*?\)/g, '').trim().slice(0, 40) : L('NENHUM CONTROLE CONECTADO · CONECTE E APERTE UM BOTÃO');
+      drawText(nm, W / 2, 32, gps.length ? '#7aff7a' : '#ff9a6a', 1, null, 'center');
+    }
+    for (let i = this.scroll; i < Math.min(items.length, this.scroll + vis); i++) {
+      const it = items[i], y = this.rowY(i) + 2, sel = i === this.sel;
+      if (it.kind === 'head') { if (it.label) { drawText(it.label, 34, y + 1, '#ff4a6a', 1, '#000'); rect(34 + textWidth(it.label) + 6, y + 4, W - 74 - textWidth(it.label), 1, '#3a2450'); } continue; }
+      if (it.kind === 'info') { drawText(it.label, W / 2, y + 1, '#7a6a98', 1, null, 'center'); continue; }
+      if (sel) {
+        const g = ctx.createLinearGradient(30, 0, W - 30, 0); g.addColorStop(0, 'rgba(255,74,106,0.4)'); g.addColorStop(1, 'rgba(255,74,106,0.05)');
+        ctx.fillStyle = g; ctx.fillRect(30, y - 2, W - 60, 11); rect(30, y - 2, 1, 11, '#ff4a6a');
+        drawText('▶', 34 + ((G.t >> 3) % 2), y, '#ff4a6a', 1, '#000');
+      }
+      const lc = sel ? '#ffffff' : '#9a8ab8';
+      drawText(it.label, 44, y, lc, 1, '#000');
+      if (it.arrow) drawText('→', W - 40, y, lc, 1, '#000');
+      if (it.kind === 'bar') {
+        const v = S[it.k], bx = 250;
+        for (let k = 0; k < it.max; k++) rect(bx + k * 9, y, 7, 7, k < v ? (sel ? '#ff4a6a' : '#c06080') : '#2a2040');
+        drawText(String(v * 10) + '%', bx + it.max * 9 + 4, y, lc, 1, '#000');
+      } else if (it.kind === 'val') {
+        const v = this.valueOf(it), txt = it.names[v];
+        if (it.raw) { const keep = Settings.d.lang; Settings.d.lang = 'pt'; drawText((sel ? '◀ ' : '') + txt + (sel ? ' ▶' : ''), 318, y, sel ? '#ffe060' : '#cbb8ff', 1, '#000', 'center'); Settings.d.lang = keep; }
+        else drawText((sel ? '◀ ' : '') + L(txt) + (sel ? ' ▶' : ''), 318, y, sel ? '#ffe060' : '#cbb8ff', 1, '#000', 'center');
+      } else if (it.kind === 'bind') {
+        for (let c = 0; c < 2; c++) {
+          const cx = c ? 352 : 268, code = S.binds[it.a][c];
+          const cap = Input.capture && sel && this.col === c && Input.captureKind === 'kb';
+          const on = sel && this.col === c;
+          const txt = cap ? ((G.t >> 3) % 2 ? '...' : '') : keyName(code);
+          const w = Math.max(60, textWidth(txt) + 10);
+          if (on) { rect(cx - w / 2 - 1, y - 3, w + 2, 13, cap ? '#ffe060' : '#ff4a6a'); rect(cx - w / 2, y - 2, w, 11, '#1a1028'); }
+          drawText(txt, cx, y, code ? (on ? '#ffffff' : '#cbb8ff') : '#4a3a68', 1, '#000', 'center');
+        }
+      } else if (it.kind === 'padbind') {
+        const cap = Input.capture && sel && Input.captureKind === 'pad';
+        const b = (S.pad[it.a] || []);
+        const txt = cap ? ((G.t >> 3) % 2 ? '...' : '') : b.map(padName).join(' / ');
+        drawText(txt, 318, y, sel ? '#ffe060' : '#cbb8ff', 1, '#000', 'center');
+      }
+    }
+    // scroll arrows
+    if (this.scroll > 0) drawText('▲', W / 2, 33, '#5a4a7a', 1, null, 'center');
+    if (this.scroll + vis < items.length) drawText('▼', W / 2, 40 + vis * 12, '#5a4a7a', 1, null, 'center');
+    // footer: what to press / capture prompt / feedback
+    let foot;
+    if (Input.capture && Input.captureKind === 'kb') foot = L('APERTE A NOVA TECLA OU BOTÃO DO MOUSE') + ' · ESC ' + L('CANCELA') + ' · BACKSPACE ' + L('LIMPA');
+    else if (Input.capture) foot = L('APERTE O BOTÃO NO CONTROLE') + ' · ESC ' + L('CANCELA');
+    else if (this.msgT > 0) foot = this.msg;
+    else foot = this.page === 'main' ? '[CIMA]/[BAIXO] ESCOLHE · [ESQ]/[DIR] MUDA · [PULO] CONFIRMA · [VOLTAR] VOLTA' : this.page === 'keys' ? '[ESQ]/[DIR] COLUNA · [PULO] TROCAR TECLA · [VOLTAR] VOLTA' : '[PULO] TROCAR BOTÃO · [VOLTAR] VOLTA';
+    rect(0, H - 16, W, 16, '#05030a'); rect(0, H - 16, W, 1, '#2a2040');
+    drawText(foot, W / 2, H - 11, Input.capture ? '#ffe060' : this.msgT > 0 ? '#7aff7a' : '#8a7aa8', 1, '#000', 'center');
+  },
+};
+// language picker shown on the very first launch
+const LangPick = {
+  sel: 0,
+  rowY(i) { const n = langIds().length; return 96 - (n - 1) * 15 + i * 30; },
+  update() {
+    const ids = langIds(), n = ids.length;
+    if (Input.pressed('up') || Input.pressed('left')) { this.sel = (this.sel + n - 1) % n; Audio2.sfx('blip'); }
+    if (Input.pressed('down') || Input.pressed('right')) { this.sel = (this.sel + 1) % n; Audio2.sfx('blip'); }
+    if (Input.pressed('tap') && Input.tapPos) { for (let i = 0; i < n; i++) { const y = this.rowY(i); if (Input.tapPos.y > y - 10 && Input.tapPos.y < y + 16 && i !== this.sel) { this.sel = i; return; } } }
+    if (Input.anyConfirm()) {
+      Settings.firstRun = false; Settings.set('lang', ids[this.sel]); I18N.cache.clear();
+      Audio2.unlock(); Audio2.sfx('select'); G.titleSub = null; G.titleMenu = Screens.titleMenuItems(); Audio2.play('title');
+    }
+  },
+  draw() {
+    ctx.globalAlpha = 0.9; rect(0, 0, W, H, '#05030a'); ctx.globalAlpha = 1;
+    const keep = Settings.d.lang; Settings.d.lang = 'pt'; // language names are never translated
+    drawText('IDIOMA · LANGUAGE', W / 2, 30, '#ffffff', 2, '#c02040', 'center');
+    langIds().forEach((id, i) => {
+      const y = this.rowY(i), sel = i === this.sel;
+      rect(110, y - 8, 180, 24, sel ? '#ff4a6a' : '#2a2040'); rect(111, y - 7, 178, 22, sel ? '#24102c' : '#0c0814');
+      if (sel) drawText('▶', 118 + ((G.t >> 3) % 2), y, '#ff4a6a', 1, '#000');
+      drawText(LANGS[id].name, W / 2 + 6, y, sel ? '#ffffff' : '#9a8ab8', 1, '#000', 'center');
+    });
+    drawText('↑ ↓  ·  ENTER / SPACE / A', W / 2, 176, '#7a6a98', 1, '#000', 'center');
+    drawText('(MUDE QUANDO QUISER EM OPÇÕES · CHANGE IT ANYTIME IN OPTIONS)', W / 2, 190, '#5a4a7a', 1, '#000', 'center');
+    Settings.d.lang = keep;
+  },
+};
 
 // ============================================================
 //  Game state, level runtime, rendering
@@ -5533,7 +6284,7 @@ const G = {
   onPlayerDead() {
     if (this.bossDefeated) return;
     if (this.arenaMode) { ArenaMode.end(); this.state = 'gameover'; this.goT = 0; this.menuSel = 0; Audio2.play('gameover'); return; }
-    this.lives--;
+    if (!Settings.d.infLives) this.lives--;
     this.carryPower = 0; this.carryGun = null;
     if (this.lives < 0) { this.state = 'gameover'; this.goT = 0; this.menuSel = 0; Audio2.play('gameover'); return; }
     this.fadeTo(() => this.startLevel(this.levelIndex, true));
@@ -5649,6 +6400,7 @@ const G = {
     }
     switch (this.state) {
       case 'title': return Screens.titleUpdate();
+      case 'options': return Options.update();
       case 'map': return MapScreen.update();
       case 'cutscene': return Cutscene.update();
       case 'card': return Screens.cardUpdate();
@@ -5664,6 +6416,7 @@ const G = {
   },
   updatePlay() {
     if (Input.pressed('start') || Input.pressed('enter')) { this.state = 'pause'; this.menuSel = 0; Audio2.sfx('pause'); return; }
+    if (!this.autoPause) this.autoPause = () => { if (this.state === 'play' && !this.fade && !this.arenaIntro) { this.state = 'pause'; this.menuSel = 0; Audio2.sfx('pause'); } };
     if (this.hitstop > 0) { this.hitstop--; if (this.shake > 0) this.shake *= 0.9; Input.carry(); return; }
     if (this.slowmo > 0) { this.slowmo--; if (this.slowmo % 3 !== 0) { FX.update(); Input.carry(); return; } }
     this.levelTime++;
@@ -5871,6 +6624,7 @@ const G = {
   draw() {
     switch (this.state) {
       case 'title': Screens.titleDraw(); break;
+      case 'options': Options.draw(); break;
       case 'map': MapScreen.draw(); break;
       case 'cutscene': Cutscene.draw(); break;
       case 'card': Screens.cardDraw(); break;
@@ -5888,7 +6642,7 @@ const G = {
   },
   drawPlay() {
     const lv = this.lv, th = lv.theme;
-    const sx = this.shake > 0 ? Math.round(rnd(-this.shake, this.shake)) : 0, sy = this.shake > 0 ? Math.round(rnd(-this.shake, this.shake) * 0.7) : 0;
+    const shk = this.shake * Settings.shakeMul(), sx = shk > 0.5 ? Math.round(rnd(-shk, shk)) : 0, sy = shk > 0.5 ? Math.round(rnd(-shk, shk) * 0.7) : 0;
     const cx = Math.round(this.cam.x) + sx, cy = Math.round(this.cam.y) + sy;
     if (NEWTH[th]) NewBG.back(th, cx, cy, this.t); else if (th === 'tower') TowerBG.draw(lv, cx, cy, this.t); else drawParallax(th, cx, 0, this.t);
     // fog far
@@ -5927,7 +6681,7 @@ const G = {
     // foreground atmosphere
     if (NEWTH[th]) { if (this.rain) { ctx.fillStyle = 'rgba(170,200,240,0.55)'; for (const r of this.rain) ctx.fillRect(Math.round(r.x), Math.round(r.y), 1, 5); } NewBG.front(th, cx, cy, this.t); } else Atmos.front(th, cx, this.t, this.rain);
     if (this.debug) { for (const b of this.debugBoxes) { ctx.strokeStyle = '#0f0'; ctx.strokeRect(b.x - cx, b.y - cy, b.w, b.h); } this.debugBoxes = []; for (const e of this.enemies) { ctx.strokeStyle = '#f00'; ctx.strokeRect(e.x - cx, e.y - cy, e.w, e.h); } const p = this.player; ctx.strokeStyle = '#0ff'; ctx.strokeRect(p.x - cx, p.y - cy, p.w, p.h); }
-    if (this.flash > 0) { ctx.globalAlpha = this.flash / 14; rect(0, 0, W, H, '#fff'); ctx.globalAlpha = 1; }
+    if (this.flash > 0) { ctx.globalAlpha = Math.min(1, this.flash / 14) * Settings.flashMul(); rect(0, 0, W, H, '#fff'); ctx.globalAlpha = 1; }
     if (this.zoomFx > 0 && this.zoomAt) {
       const n = this.zoomFx--, N = n > 30 ? 50 : 30, k = n > N - 8 ? (N - n) / 8 : n > 10 ? 1 : n / 10, z = 1 + 0.22 * easeOut(clamp(k, 0, 1));
       const zb = G._zoomBuf || (G._zoomBuf = mkCanvas(W, H)); zb[1].clearRect(0, 0, W, H); zb[1].drawImage(ctx.canvas, 0, 0);
@@ -5950,7 +6704,7 @@ const G = {
     HUD.draw();
     for (const s of this.signs) s.drawText();
     for (const it of this.items) if (it.type.startsWith('ab:') && it.loreN > 0 && this.state === 'play') {
-      const ab = ABIL[it.type.slice(3)], full = ab.lore, n = Math.min(full.length, it.loreN | 0);
+      const ab = ABIL[it.type.slice(3)], full = TX(ab.lore), n = Math.min(full.length, (it.loreN | 0) * (full.length / Math.max(1, ab.lore.length)) | 0);
       const lines = wrapText(full, 300), bh = lines.length * 10 + 26, bx = 44, by = Tutorial.cur ? 76 : 26;
       ctx.globalAlpha = 0.9; rect(bx, by, W - 88, bh, '#07040c'); ctx.globalAlpha = 1;
       rect(bx, by, W - 88, 1, ab.col); rect(bx, by + bh - 1, W - 88, 1, ab.col);
@@ -6196,7 +6950,7 @@ const HUD = {
       // the little Ghost head marker
       const hx = bx + Math.round(bw * k); disc(hx, by + 1, 3, OUT); disc(hx, by + 1, 2, '#e8e2d8'); pxl(hx + 1, by + 1, '#ff2a3a');
       const sec = Math.floor(G.levelTime / 60);
-      drawText(Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'), bx + bw / 2, by + 6, '#7a6a98', 1, '#000', 'center');
+      if (Settings.d.timer) drawText(Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'), bx + bw / 2, by + 6, '#7a6a98', 1, '#000', 'center');
     }
     // right: lives + level
     const ry = Input.touch ? 26 : 7;
@@ -6260,6 +7014,7 @@ const Tutorial = {
   markDone(c) { const d = this.doneSet(); d.add(c.text); store('tutDone', [...d]); },
   update() {
     if (!this.seen) this.reset();
+    if (!Settings.d.hints) { this.cur = null; return; }
     if (this.cur && !this.okT && this.doneSet().has(this.cur.text)) this.cur = null;
     const p = G.player; if (!p || p.state !== 'normal') return;
     if (this.okT > 0) { this.okT--; if (this.okT === 0) this.cur = null; return; }
@@ -6295,7 +7050,9 @@ const Tutorial = {
   },
   draw() {
     const c = this.cur; if (!c || G.state !== 'play') return;
-    const keys = Input.touch ? c.t : c.k;
+    const KC = { A: 'left', D: 'right', W: 'up', S: 'down', 'ESPAÇO': 'jump', MOUSE_L: 'punch', MOUSE_R: 'shoot', SHIFT: 'dash', E: 'special', K: 'charge' };
+    const cap = k => { const a = KC[k]; if (!a) return k; if (Input.dev === 'kb' && !Input.touch) { const b = Settings.d.binds[a] || []; const code = b[0] || b[1]; if (code === 'Mouse0') return 'MOUSE_L'; if (code === 'Mouse2') return 'MOUSE_R'; } return actLabel(a); };
+    const keys = (Input.touch && Input.dev !== 'kb' && Input.dev !== 'pad') ? c.t : c.k.map(cap);
     const tw = Math.max(textWidth(c.text) + 16, 120);
     const kw = keys.reduce((a, k) => a + (k === '+' ? 10 : k.startsWith('MOUSE') ? 17 : Math.max(14, textWidth(k) + 8) + 4), 0);
     const bw = Math.min(W - 20, Math.max(tw, kw + 20)), bx = W / 2 - bw / 2, by = 26;
@@ -6508,12 +7265,12 @@ const Cutscene = {
         break;
       }
       case 'wait': return { type: 'wait', n: c.t };
-      case 'say': this.dialog = { who: c.who, text: c.text, n: 0, done: false, face: c.face || c.who, shout: c.shout, mood: c.mood || guessMood(c.text, c.shout) }; return { type: 'say' };
-      case 'caption': this.caption = { text: c.text, n: 0, t: 0, hold: c.hold || 120 }; return { type: 'caption' };
+      case 'say': this.dialog = { who: c.who, text: TX(c.text), n: 0, done: false, face: c.face || c.who, shout: c.shout, mood: c.mood || guessMood(c.text, c.shout) }; return { type: 'say' };
+      case 'caption': this.caption = { text: TX(c.text), n: 0, t: 0, hold: c.hold || 120 }; return { type: 'caption' };
       case 'title': this.title = { text: c.text, sub: c.sub, t: 0, n: c.t || 150 }; return { type: 'title' };
       case 'sfx': Audio2.sfx(c.name); break;
       case 'music': if (c.name) Audio2.play(c.name); else Audio2.stop(); break;
-      case 'shake': this.shakeA = c.n || 6; break;
+      case 'shake': this.shakeA = (c.n || 6) * Settings.shakeMul(); break;
       case 'flash': this.flashA = c.n || 1; break;
       case 'fade': this.fadeTarget = c.to; this.fadeSpeed = 1 / (c.t || 30); if (c.wait !== false) return { type: 'fade' }; break;
       case 'letterbox': this.letterTarget = c.on ? 1 : 0; break;
@@ -6566,11 +7323,11 @@ const Cutscene = {
       case 'fade': if (Math.abs(this.fadeA - this.fadeTarget) < 0.001) this.advance(); break;
       case 'say': {
         const d = this.dialog;
-        if (!d.done) { d.n += d.shout ? 1.4 : 0.9; if (this.t % 3 === 0) Audio2.sfx('blip'); if (d.n >= d.text.length) d.done = true; if (confirm && d.n > 2) { d.n = d.text.length; d.done = true; } }
+        if (!d.done) { d.n += (d.shout ? 1.4 : 0.9) * Settings.textMul(); if (this.t % 3 === 0) Audio2.sfx('blip'); if (d.n >= d.text.length) d.done = true; if (confirm && d.n > 2) { d.n = d.text.length; d.done = true; } }
         else if (confirm) { Audio2.sfx('select'); this.dialog = null; this.advance(); }
         break;
       }
-      case 'caption': { const c = this.caption; c.t++; c.n += 0.6; if (c.n >= c.text.length && (c.t > c.text.length / 0.6 + c.hold || confirm)) { this.caption = null; this.advance(); } else if (confirm) c.n = c.text.length; break; }
+      case 'caption': { const c = this.caption; c.t++; c.n += 0.6 * Settings.textMul(); if (c.n >= c.text.length && (c.t > c.text.length / 0.6 + c.hold || confirm)) { this.caption = null; this.advance(); } else if (confirm) c.n = c.text.length; break; }
       case 'title': { const tt = this.title; tt.t++; if (tt.t >= tt.n || (confirm && tt.t > 40)) { this.title = null; this.advance(); } break; }
       case 'end': this.finish(); break;
     }
@@ -6617,7 +7374,7 @@ const Cutscene = {
     // letterbox
     const lb = Math.round(this.letter * 22);
     if (lb > 0) { rect(0, 0, W, lb, '#000'); rect(0, H - lb, W, lb, '#000'); }
-    if (this.flashA > 0) { ctx.globalAlpha = clamp(this.flashA, 0, 1); rect(0, 0, W, H, '#fff'); ctx.globalAlpha = 1; }
+    if (this.flashA > 0) { ctx.globalAlpha = clamp(this.flashA, 0, 1) * Settings.flashMul(); rect(0, 0, W, H, '#fff'); ctx.globalAlpha = 1; }
     if (this.fadeA > 0) { ctx.globalAlpha = clamp(this.fadeA, 0, 1); rect(0, 0, W, H, '#000'); ctx.globalAlpha = 1; }
     if (this.caption) {
       const c = this.caption, s = c.text.slice(0, c.n | 0);
@@ -6631,7 +7388,7 @@ const Cutscene = {
     // skip hint
     if (this.t > 30) {
       const k = this.skipHold / 45;
-      drawText(Input.touch ? 'SEGURE PAUSA P/ PULAR' : 'SEGURE ENTER P/ PULAR', Input.touch ? 6 : W - 6, 6, k > 0 ? '#fff' : '#5a4a7a', 1, '#000', Input.touch ? 'left' : 'right');
+      drawText(Input.dev === 'pad' ? 'SEGURE [PAUSA] P/ PULAR' : Input.touch ? 'SEGURE PAUSA P/ PULAR' : 'SEGURE ENTER P/ PULAR', Input.touch ? 6 : W - 6, 6, k > 0 ? '#fff' : '#5a4a7a', 1, '#000', Input.touch ? 'left' : 'right');
       if (k > 0) rect(Input.touch ? 6 : W - 120, 15, 114 * k, 1, '#fff');
     }
   },
@@ -7596,7 +8353,7 @@ const Shop = {
     this.say(G.shop.queue.shift());
     G.state = 'shop'; Audio2.play('shop'); Audio2.sfx('pause');
   },
-  say(s) { G.shop.line = s; G.shop.lineT = 0; },
+  say(s) { G.shop.line = (s && s[0] !== '@') ? TX(s) : s; G.shop.lineT = 0; },
   close() { this.say(SHOP_TALK.bye[rndi(0, 1)]); G.shop.closing = 40; Audio2.sfx('select'); },
   update() {
     const s = G.shop; s.t++; s.lineT++; if (s.pop > 0) s.pop--;
@@ -8460,18 +9217,24 @@ const Screens = {
   titleInit() {
     G.state = 'title'; G.titleT = 0; G.menuSel = 0; G.titlePose = null; G.arenaMode = false;
     const prog = store('progress') || 0, anyMap = (store('maxProg') || 0) > 0 || store('beaten');
-    G.titleMenu = ['NOVO JOGO'].concat(prog > 0 ? ['CONTINUAR: FASE ' + (prog + 1)] : [], anyMap ? ['MAPA DAS FASES'] : [], store('beaten') ? ['MODO ARENA'] : [], ['SOM', 'MÚSICA']);
+    G.titleMenu = Screens.titleMenuItems();
+    if (Settings.firstRun) { G.titleSub = 'lang'; LangPick.sel = Math.max(0, langIds().indexOf(Settings.d.lang)); }
     Audio2.play('title');
+  },
+  titleMenuItems() {
+    const prog = store('progress') || 0, anyMap = (store('maxProg') || 0) > 0 || store('beaten');
+    return ['NOVO JOGO'].concat(prog > 0 ? ['CONTINUAR: FASE ' + (prog + 1)] : [], anyMap ? ['MAPA DAS FASES'] : [], store('beaten') ? ['MODO ARENA'] : [], ['OPÇÕES']);
   },
   titleUpdate() {
     G.titleT++;
     const m = G.titleMenu;
+    if (G.titleSub === 'lang') return LangPick.update();
     if (G.titleT < 30) return;
     if (G.titleSub === 'diff') {
       const ids = ['facil', 'medio', 'dificil'];
       if (Input.pressed('up')) { G.diffSel = (G.diffSel + 2) % 3; Audio2.sfx('blip'); }
       if (Input.pressed('down')) { G.diffSel = (G.diffSel + 1) % 3; Audio2.sfx('blip'); }
-      if (Input.pressed('start')) { G.titleSub = null; Audio2.sfx('blip'); return; }
+      if (Input.pressed('start') || Input.pressed('back')) { G.titleSub = null; Audio2.sfx('blip'); return; }
       if (Input.pressed('tap') && Input.tapPos) { const k = Math.floor((Input.tapPos.y - 62) / 46); if (k >= 0 && k < 3 && Input.tapPos.y - 62 - k * 46 < 40) G.diffSel = k; }
       if (Input.anyConfirm() && G.titleT - G.subT > 10) { G.diff = ids[G.diffSel]; store('diff', G.diff); Audio2.sfx('select'); G.titleSub = null; Flow.newGame(); }
       return;
@@ -8486,6 +9249,7 @@ const Screens = {
       else if (item.startsWith('CONTINUAR')) Flow.continueGame(store('progress') || 0);
       else if (item.startsWith('MAPA')) G.fadeTo(() => MapScreen.open('title'), 30);
       else if (item.startsWith('MODO ARENA')) ArenaMode.start();
+      else if (item.startsWith('OPÇÕES')) Options.open('title');
       else if (item.startsWith('MÚSICA')) Audio2.cycleMusVol();
       else { Audio2.toggleMute(); if (!Audio2.muted) Audio2.play('title'); }
     }
@@ -8508,7 +9272,7 @@ const Screens = {
     x.globalCompositeOperation = 'source-over';
     this._logo = c; return c;
   },
-  titleDraw() {
+  titleDraw(noMenu) {
     const t = G.titleT;
     // sky, deep skyline, moon
     drawSky('city', t * 0.15, G.t);
@@ -8563,6 +9327,8 @@ const Screens = {
       drawText('PUNHO FANTASMA', 128, sy, '#ff6a8a', 1, '#000', 'center');
       ctx.globalAlpha = 1;
     }
+    if (noMenu) return;
+    if (G.titleSub === 'lang') { LangPick.draw(); return; }
     // difficulty picker
     if (G.titleSub === 'diff') {
       ctx.globalAlpha = 0.82; rect(0, 0, W, H, '#05030a'); ctx.globalAlpha = 1;
@@ -8576,7 +9342,7 @@ const Screens = {
         drawText(d.desc[1], x + 110, y + 20, sel ? '#cbb8ff' : '#5a4a78', 1, '#000');
         for (let k = 0; k < d.hearts; k++) drawHeart(x + 12 + k * 10, y + 26, 1, true, 8);
       });
-      drawText(Input.touch ? 'TOQUE PRA ESCOLHER' : 'W/S ESCOLHE · ESPAÇO/ENTER CONFIRMA · ESC VOLTA', W / 2, 206, '#9a8ab8', 1, '#000', 'center');
+      drawText(Input.dev === 'touch' ? 'TOQUE PRA ESCOLHER' : '[CIMA]/[BAIXO] ESCOLHE · [PULO] CONFIRMA · [VOLTAR] VOLTA', W / 2, 206, '#9a8ab8', 1, '#000', 'center');
       return;
     }
     // menu
@@ -8595,7 +9361,7 @@ const Screens = {
         drawText(it, 46, y, sel ? '#ffffff' : '#8a7aa8', 1, '#000');
       });
       ctx.globalAlpha = 1;
-      drawText(Input.touch ? 'TOQUE OU APERTE PULO' : 'ESPAÇO / ENTER CONFIRMA · W/S ESCOLHE', 24, 206, (G.t >> 5) % 2 ? '#cbb8ff' : '#7a6a98');
+      drawText(Input.dev === 'touch' ? 'TOQUE OU APERTE PULO' : '[PULO] / ENTER CONFIRMA · [CIMA]/[BAIXO] ESCOLHE', 24, 206, (G.t >> 5) % 2 ? '#cbb8ff' : '#7a6a98');
     }
     drawText('V1.0', W - 6, H - 10, '#4a3a6a', 1, null, 'right');
   },
@@ -8631,9 +9397,9 @@ const Screens = {
   },
   // ------------------------------------------------ PAUSE
   pauseUpdate() {
-    const m = ['CONTINUAR', 'REINICIAR FASE', 'SOM: ' + (Audio2.muted ? 'DESLIGADO' : 'LIGADO'), 'MÚSICA: ' + Audio2.musVolName(), 'MAPA DAS FASES', 'SAIR PRO TÍTULO'];
+    const m = ['CONTINUAR', 'REINICIAR FASE', 'OPÇÕES', 'MAPA DAS FASES', 'SAIR PRO TÍTULO'];
     G.pauseMenu = m;
-    if (Input.pressed('start')) { G.state = 'play'; Audio2.sfx('pause'); return; }
+    if (Input.pressed('start') || Input.pressed('back')) { G.state = 'play'; Audio2.sfx('pause'); return; }
     if (Input.pressed('up')) { G.menuSel = (G.menuSel + m.length - 1) % m.length; Audio2.sfx('blip'); }
     if (Input.pressed('down')) { G.menuSel = (G.menuSel + 1) % m.length; Audio2.sfx('blip'); }
     if (Input.menuConfirm()) {
@@ -8641,10 +9407,9 @@ const Screens = {
       switch (G.menuSel) {
         case 0: G.state = 'play'; break;
         case 1: if (G.arenaMode) { G.state = 'play'; ArenaMode.start(); break; } G.checkpointX = null; G.fadeTo(() => G.startLevel(G.levelIndex, false)); G.state = 'play'; break;
-        case 2: Audio2.toggleMute(); break;
-        case 3: Audio2.cycleMusVol(); break;
-        case 4: G.fadeTo(() => MapScreen.open('pause')); G.state = 'play'; break;
-        case 5: G.fadeTo(() => Screens.titleInit()); G.state = 'play'; break;
+        case 2: Options.open('pause'); break;
+        case 3: G.fadeTo(() => MapScreen.open('pause')); G.state = 'play'; break;
+        case 4: G.fadeTo(() => Screens.titleInit()); G.state = 'play'; break;
       }
     }
   },
@@ -8662,12 +9427,16 @@ const Screens = {
       drawText(it, W / 2 - 40, y, sel ? '#fff' : '#9a8ab8');
     });
     const pw = (k, t) => G.has(k) ? t : null;
-    const c = (Input.touch ? ['SOCO: COMBO 4 HITS · ▲+SOCO: GANCHO', '▼: DEFENDE/PARRY · ▼+SOCO: RASTEIRA', 'SEGURE SOCO OU CARGA: SOCO CARREGADO · PARRY+SOCO: CONTRA', 'NO AR ▼+SOCO: PISÃO · DASH · TIRO (▲+TIRO: PRA CIMA)',
-        [pw('onda', 'KI: ONDA'), pw('dp', '▲+KI: GANCHO DE FOGO'), pw('tornado', '▼+KI: TORNADO')].filter(Boolean).join(' · '), [pw('dj', 'PULO DUPLO'), pw('wall', 'PULO NA PAREDE')].filter(Boolean).join(' · '), 'SEGURAR KI (BARRA CHEIA): RAJADA'] :
-      ['A/D ANDA · ESPAÇO PULA · CLIQUE ESQ. SOCA (4 HITS)', 'W+CLIQUE GANCHO · S DEFENDE/PARRY · S+CLIQUE RASTEIRA', 'SEGURE CLIQUE (OU K): SOCO CARREGADO · PARRY+CLIQUE: CONTRA-ATAQUE', 'SHIFT DASH · CLIQUE DIR. ATIRA (W+CLIQUE DIR.: PRA CIMA)',
-       'CORRENDO+CLIQUE SOCO VOADOR · NO AR S+CLIQUE PISÃO', [pw('onda', 'E ONDA'), pw('dp', 'W+E GANCHO DE FOGO'), pw('tornado', 'S+E TORNADO')].filter(Boolean).join(' · '),
-       [pw('dj', 'NO AR: PULO DUPLO'), pw('wall', 'NA PAREDE: SALTO')].filter(Boolean).concat(['SEGURA E CHEIO: RAJADA']).filter(Boolean).join(' · ')]).filter(Boolean);
-    c.forEach((s, i) => drawText(s, W / 2, 150 + i * 9, '#9a8ab8', 1, '#000', 'center'));
+    const c = ['[ESQ/DIR] ANDA · [PULO] PULA · [SOCO] SOCA (4 HITS)', '[CIMA]+[SOCO] GANCHO · [BAIXO] DEFENDE/PARRY · [BAIXO]+[SOCO] RASTEIRA',
+      'SEGURE [SOCO] OU [CARGA]: SOCO CARREGADO · PARRY+[SOCO]: CONTRA-ATAQUE', '[DASH]: DASH · [TIRO]: ATIRA ([CIMA]+[TIRO]: PRA CIMA)',
+      'CORRENDO+[SOCO]: SOCO VOADOR · NO AR [BAIXO]+[SOCO]: PISÃO', [pw('onda', '[ESPECIAL]: ONDA'), pw('dp', '[CIMA]+[ESPECIAL]: GANCHO DE FOGO'), pw('tornado', '[BAIXO]+[ESPECIAL]: TORNADO')].filter(Boolean).join(' · '),
+      [pw('dj', 'NO AR: PULO DUPLO'), pw('wall', 'NA PAREDE: SALTO')].filter(Boolean).concat(['SEGURE [ESPECIAL] CHEIO: RAJADA']).join(' · ')].filter(Boolean);
+    { // two tidy columns of "button: move" entries, using the player's real buttons
+      const seg = []; for (const line of c) for (const p of TX(line).split(' · ')) if (p.trim()) seg.push(p.trim());
+      const half = Math.ceil(seg.length / 2), rowH = seg.length > 16 ? 8 : 9;
+      ctx.globalAlpha = 0.9; rect(0, 143, W, H - 143, '#07040c'); ctx.globalAlpha = 1; rect(0, 143, W, 1, '#3a2450');
+      seg.forEach((p, i) => { const col = i < half ? 0 : 1, row = col ? i - half : i; let t = p; while (textWidth(t) > 194 && t.length > 4) t = t.slice(0, -2); if (t !== p) t += '.'; drawText(t, col ? W / 2 + 4 : 6, 147 + row * rowH, '#a898c8', 1, null); });
+    }
   },
   // ------------------------------------------------ GAME OVER
   gameoverUpdate() {
@@ -8797,15 +9566,18 @@ window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 200));
 resize();
 Audio2.muted = !!store('muted');
+Settings.load();
 Input.init();
-if (matchMedia('(pointer: coarse)').matches) { Input.touch = true; document.body.classList.add('touch'); }
+Settings.apply();
+if (matchMedia('(pointer: coarse)').matches) { Input.touch = true; Input.dev = 'touch'; document.body.classList.add('touch'); }
 Screens.titleInit();
-const STEP = 1000 / 60;
+let STEP = 1000 / 60;
 let acc = 0, last = performance.now(), fpsT = 0, fpsN = 0, fps = 60;
 function frame(now) {
   let dt = now - last; last = now;
   if (dt > 250) dt = 250; // tab was hidden
   acc += dt;
+  STEP = 1000 / 60 / ((G.state === 'play' || G.state === 'cutscene') ? Settings.speed() : 1);
   let steps = 0;
   while (acc >= STEP && steps < 5) {
     Input.update();
@@ -8816,7 +9588,7 @@ function frame(now) {
   if (steps >= 5) acc = 0;
   try { ctx = mainCtx; G.draw(); } catch (e) { console.error(e); ctx = mainCtx; }
   fpsN++; if (now - fpsT > 1000) { fps = fpsN; fpsN = 0; fpsT = now; }
-  if (G.showFps) drawText(fps + ' FPS', 4, H - 10, '#0f0');
+  if (G.showFps || Settings.d.fps) drawText(fps + ' FPS', 4, H - 10, '#0f0');
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
